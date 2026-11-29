@@ -2,7 +2,7 @@
 import os, zipfile
 here = os.path.dirname(os.path.abspath(__file__))
 out = os.path.join(here, "jarvis-extension.zip")
-files = ["manifest.json", "background.js", "content.js", "icons/icon16.png", "icons/icon32.png", "icons/icon48.png", "icons/icon128.png"]
+files = ["manifest.json", "background.js", "content.js", "confirm.html", "confirm.js", "icons/icon16.png", "icons/icon32.png", "icons/icon48.png", "icons/icon128.png"]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for f in files:
         z.write(os.path.join(here, f), f)
