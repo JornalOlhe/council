@@ -27,7 +27,22 @@
       "input.ps1",
       "icon.png",
       "web.js",
-      "extsync.js"
+      "extsync.js",
+      "risk.js"
+    ],
+    "extraResources": [
+      {
+        "from": "../extension",
+        "to": "extension",
+        "filter": [
+          "manifest.json",
+          "background.js",
+          "content.js",
+          "confirm.html",
+          "confirm.js",
+          "icons/**"
+        ]
+      }
     ],
     "asarUnpack": [
       "input.ps1"

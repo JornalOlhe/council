@@ -4,6 +4,12 @@ const fs = require("fs"), path = require("path"), vm = require("vm");
 const cmds = [], events = [], listeners = {};
 let reloads = 0, remoteV = "1.0.0", lastErr = null, plans = [], groupTitle = null, page = { url: "about:blank" };
 const ev = (name) => ({ addListener: (f) => (listeners[name] = f) });
+const prompts = []; // janelas de confirmação abertas pela extensão
+// responde como a janela confirm.html faria
+const decide = (value) => new Promise((r) => {
+  const url = prompts.at(-1), token = new URL(url).searchParams.get("token");
+  listeners.msg({ type: "decision", token, value }, { url }, r);
+});
 const chrome = {
   runtime: { onMessage: ev("msg"), onStartup: ev("startup"), onInstalled: ev("installed"), reload() { reloads++; }, getURL: (p) => "chrome-extension://x/" + p, getManifest: () => ({ version: "1.0.0" }), get lastError() { return lastErr; } },
   storage: { session: { _d: {}, async get(k) { return this._d; }, async set(o) { Object.assign(this._d, o); } }, local: { _d: {}, async get(k) { return this._d; }, async set(o) { Object.assign(this._d, o); } } },
@@ -13,7 +19,7 @@ const chrome = {
     onRemoved: ev("removed"), onCreated: ev("created"),
   },
   tabGroups: { async get() { return null; }, async update(id, o) { groupTitle = o.title + "/" + o.color; } },
-  windows: { async get() { return null; }, async update() {} },
+  windows: { async get() { return null; }, async update() {}, async create(o) { prompts.push(o.url); return { id: 500 + prompts.length }; }, async remove() {}, onRemoved: ev("winRemoved") },
   action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {}, onClicked: ev("click") },
   alarms: { create() {}, clear() {}, onAlarm: ev("alarm") },
   debugger: {
@@ -44,7 +50,7 @@ global.fetch = async (url, init) => {
   const p = plans.shift();
   return { ok: true, json: async () => p };
 };
-const ctx = { chrome, fetch: global.fetch, console, setTimeout, clearTimeout, Promise, URL, JSON, Math, String, Number, Date, Map, Array, Object, Error };
+const ctx = { chrome, fetch: global.fetch, console, setTimeout, clearTimeout, Promise, URL, JSON, Math, String, Number, Date, Map, Array, Object, Error, URLSearchParams, RegExp, crypto: require("crypto").webcrypto };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8"), ctx);
 const send = (msg) => new Promise((r) => listeners.msg(msg, { url: "https://council-one-sigma.vercel.app/" }, r));
@@ -68,10 +74,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(events.at(-1).waiting.msg, "google.com");
   assert.ok(!cmds.some((c) => c.startsWith("Page.navigate")), "não navega antes da permissão");
   assert.ok(!cmds.includes("attach 7"), "não abre a aba antes da permissão");
-  await send({ type: "answer", choice: "always" });
+  assert.ok((await send({ type: "answer", choice: "always" })).error, "o site não consegue aprovar");
+  assert.ok(!cmds.some((c) => c.startsWith("Page.navigate")));
+  await decide("always");
   for (let i = 0; i < 100 && !(events.at(-1).waiting && events.at(-1).waiting.kind === "confirm"); i++) await wait(20);
   assert.equal(events.at(-1).waiting.kind, "confirm");
-  await send({ type: "answer", yes: true });
+  await decide(true);
   for (let i = 0; i < 100 && events.at(-1).status === "running"; i++) await wait(20);
   const last = events.at(-1);
   assert.equal(last.status, "done");
@@ -112,5 +120,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const o = await send({ type: "open", url: "https://www.youtube.com/", allow: "youtube.com" });
   assert.equal(o.ok, true);
   assert.ok(!(await send({ type: "open", url: "javascript:alert(1)" })).ok, "só http/https");
+  assert.ok(!(await send({ type: "perms" })).sites.includes("youtube.com"), "abrir um site não grava permissão");
   console.log("✓ abrir site: só na aba do Jarvis");
+  // lote: a 2ª ação vai para outro site e precisa de nova permissão
+  page.url = "https://www.google.com/";
+  plans = [{ say: "Vou navegar.", action: { type: "navigate", url: "https://www.google.com/a" }, then: [{ type: "navigate", url: "https://outro-site.com/" }] }];
+  await send({ type: "start", id: "t5", goal: "lote" });
+  for (let i = 0; i < 150 && !(events.at(-1).id === "t5" && events.at(-1).waiting); i++) await wait(20);
+  assert.equal(events.at(-1).waiting.msg, "outro-site.com");
+  await decide(false);
+  for (let i = 0; i < 150 && events.at(-1).status === "running"; i++) await wait(20);
+  assert.equal(events.at(-1).status, "stopped");
+  assert.ok(!cmds.includes("Page.navigate https://outro-site.com/"), "não navega sem permissão");
+  console.log("✓ cada ação do lote pede permissão do próprio site");
 })().catch((e) => { console.error(e); process.exit(1); });

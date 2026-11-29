@@ -168,6 +168,16 @@ function cleanAction(a, out) {
   return out.action;
 }
 
+// Reforço fixo: se o próprio passo fala em comprar, pagar, enviar, publicar ou apagar, pede confirmação mesmo sem o "confirm" da IA.
+const SENSITIVE = /(^|[^a-zà-ú])(comprar|finalizar|pagar|enviar|publicar|postar|excluir|apagar|deletar|remover|transferir|assinar)($|[^a-zà-ú])/i;
+function forceConfirm(out) {
+  if (out.confirm) return out;
+  const acts = [out.action, ...(out.then || [])];
+  const commits = acts.some((a) => a.type === "click" || a.type === "double_click" || (a.type === "type" && a.enter) || a.key === "enter" || a.key === "delete" || (a.keys || []).includes("delete"));
+  if (commits && SENSITIVE.test(out.say)) out.confirm = "Ação sensível: " + out.say + " Posso fazer?";
+  return out;
+}
+
 export function sanitizeAct(raw) {
   const out = {
     plan: str(raw && raw.plan, 500),
@@ -191,7 +201,7 @@ export function sanitizeAct(raw) {
     }
   }
   if (!out.say) out.say = t === "done" ? "Pronto." : t === "ask_user" ? "Preciso da sua ajuda para continuar." : "Executando o próximo passo.";
-  return out;
+  return forceConfirm(out);
 }
 
 const WEB_SYSTEM = `Você é o AGENTE DE NAVEGADOR do Jarvis. Você controla uma aba do navegador do usuário para cumprir o PEDIDO dele com precisão total. Responda em português do Brasil.
@@ -275,7 +285,7 @@ export function sanitizeWeb(raw) {
     }
   }
   if (!out.say) out.say = out.action.type === "done" ? "Pronto." : out.action.type === "ask_user" ? "Preciso da sua ajuda para continuar." : "Próximo passo.";
-  return out;
+  return forceConfirm(out);
 }
 
 const VERIFY_SYSTEM = `Você é o VERIFICADOR do Copiloto. Outro modelo diz que terminou uma tarefa no navegador. Confira com rigor, usando só o PEDIDO, a PÁGINA ATUAL (URL, título, texto) e a RESPOSTA proposta:

@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "check": "node --check api/council.js && node --check api/copilot.js && node --check api/transcribe.js",
+    "check": "node --check api/council.js && node --check api/copilot.js && node --check api/transcribe.js && node --check api/tts.js",
     "test": "node tests/council.test.mjs && node tests/copilot.test.mjs && node desktop/test-control.js && node desktop/test-extsync.js && node extension/test/background.test.cjs",
     "build:ext": "python3 extension/build-zip.py"
   }

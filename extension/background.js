@@ -321,8 +321,48 @@ async function act(tabId, a) {
 const waiters = new Map();
 function askUser(kind, msg) {
   task.waiting = { kind, msg }; task.now = ""; emit();
-  return new Promise((resolve) => waiters.set(task.id, resolve)).then((v) => { if (task) { task.waiting = null; emit(); } return v; });
+  const id = task.id;
+  return new Promise((resolve) => {
+    waiters.set(id, resolve);
+    // permissão e confirmação são respondidas numa janela da própria extensão: a página do site não consegue aprovar
+    if (kind !== "help") openPrompt(kind, msg, id).catch(() => settle(id, false));
+  }).then((v) => { if (task) { task.waiting = null; emit(); } return v; });
 }
+const prompts = new Map(); // token -> { taskId, windowId }
+async function openPrompt(kind, msg, taskId) {
+  const token = crypto.randomUUID();
+  prompts.set(token, { taskId, windowId: null });
+  const q = new URLSearchParams({ token, kind, msg: String(msg).slice(0, 400) });
+  const w = await chrome.windows.create({ url: chrome.runtime.getURL("confirm.html") + "?" + q, type: "popup", width: 460, height: 300, focused: true });
+  const p = prompts.get(token);
+  if (p) p.windowId = w && w.id;
+}
+function settle(taskId, value) {
+  for (const [token, p] of prompts) if (p.taskId === taskId) { prompts.delete(token); if (p.windowId != null) Promise.resolve(chrome.windows.remove(p.windowId)).catch(() => {}); }
+  const w = waiters.get(taskId);
+  if (w) { waiters.delete(taskId); w(value); }
+}
+chrome.windows.onRemoved.addListener((id) => { for (const p of prompts.values()) if (p.windowId === id) settle(p.taskId, false); }); // fechar a janela = não
+
+// ---------- ações sensíveis: regra fixa, mesmo que a IA não peça confirmação ----------
+const RISKY = "(^|[^a-zà-ú])(comprar|finalizar|pagar|enviar|publicar|postar|excluir|apagar|deletar|remover|transferir|assinar|aceitar|concordo|confirmar (pedido|compra|pagamento)|fazer pedido|buy|pay|checkout|place order|send|publish|delete|remove|transfer|subscribe|accept|agree)($|[^a-zà-ú])";
+async function riskOf(tabId, a) {
+  const enter = (a.type === "type" && !!a.enter) || (a.type === "key" && a.key === "enter");
+  if (a.type !== "click" && !enter) return "";
+  const target = a.id != null ? `document.querySelector('[data-iac="${Number(a.id)}"]')`
+    : Array.isArray(a.point) ? `document.elementFromPoint(${Number(a.point[1]) || 0} / 1000 * innerWidth, ${Number(a.point[0]) || 0} / 1000 * innerHeight)` : "document.activeElement";
+  const r = await evaluate(tabId, `(() => { const el = ${target}; if (!el || !el.closest) return "";
+    const txt = (e) => e ? [e.getAttribute("aria-label"), e.innerText, /^(submit|button)$/.test(e.type) ? e.value : "", e.title].filter(Boolean).join(" ") : "";
+    const risky = new RegExp(${JSON.stringify(RISKY)}, "i");
+    let s;
+    if (${enter}) { const f = el.closest("form");
+      s = [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("name"), f && txt(f.querySelector("[type=submit],button:not([type])"))].filter(Boolean).join(" ");
+      if (/mensagem|message|coment|comment|reply|responder/i.test(s)) return s.slice(0, 80); }
+    else s = txt(el.closest("button,a,[role=button],input") || el);
+    return risky.test(s) ? s.slice(0, 80) : ""; })()`).catch(() => "não consegui conferir o botão");
+  return typeof r === "string" ? r : "";
+}
+const currentHost = async (tabId) => hostOf(await evaluate(tabId, "location.href").catch(() => ""));
 
 // ---------- permissão por site (como o Claude in Chrome) ----------
 function hostOf(u) { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.hostname.replace(/^www\./, "") : ""; } catch { return ""; } }
@@ -372,7 +412,12 @@ async function runTask(t) {
       step++;
       setNow(step === 1 ? "Planejando…" : "Lendo a página… (passo " + step + ")");
       if (task.opened) evaluate(task.tabId, CURSOR(null, null, "think")).catch(() => {}); // o cursor "procura" enquanto ela lê e decide
-      const page = task.opened ? await snapshot(task.tabId) : { url: "", title: "", elements: [], text: "", image: null };
+      if (task.opened) { // ler a página também exige permissão (um clique pode ter levado a outro site)
+        const h = await currentHost(task.tabId);
+        if (h && !(await askSite(h))) return finish("stopped", "Você não permitiu o Jarvis em " + h + ".", "err");
+        if (task.stop) return finish("stopped", "Parado por você.", "err");
+      }
+      const page = task.opened ? await snapshot(task.tabId) :{ url: "", title: "", elements: [], text: "", image: null };
       task.shot = page.image; task.url = page.url; task.title = page.title;
       setNow("Entendendo a página e decidindo o próximo passo…");
       const r = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
@@ -426,6 +471,14 @@ async function runTask(t) {
       try {
         for (const x of [a, ...(plan.then || [])]) {
           if (task.stop) break;
+          // CADA ação confere o site em que vai agir (o lote pode navegar para outro)
+          const h = x.type === "navigate" ? hostOf(x.url) : await currentHost(task.tabId);
+          if (h && !(await askSite(h))) return finish("stopped", "Você não permitiu o Jarvis em " + h + ".", "err");
+          const why = x === a && plan.confirm ? "" : await riskOf(task.tabId, x); // a 1ª ação já pode ter sido confirmada acima
+          if (why && !(await askUser("confirm", "Ação sensível: “" + why + "”. Posso fazer?"))) {
+            task.steps.push("Usuário NÃO autorizou: " + why); return finish("stopped", "Cancelado: você não autorizou.", "err");
+          }
+          if (task.stop) break;
           const d = await act(task.tabId, x);
           if (d) did.push(d);
         }
@@ -466,6 +519,12 @@ chrome.alarms.onAlarm.addListener((a) => { if (a.name === "iac-update") checkSel
 
 // ---------- mensagens do site ----------
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (sender.url && sender.url.startsWith(chrome.runtime.getURL("confirm.html"))) { // resposta da janela da própria extensão
+    const p = msg && msg.type === "decision" ? prompts.get(msg.token) : null;
+    if (p) settle(p.taskId, msg.value);
+    reply({ ok: !!p });
+    return;
+  }
   if (!sender.url || !sender.url.startsWith("https://council-one-sigma.vercel.app/")) return; // só o site oficial
   (async () => {
     if (msg.type === "hello") return { ok: true, version: chrome.runtime.getManifest().version };
@@ -483,13 +542,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       runTask({ id, originTab: sender.tab ? sender.tab.id : null, goal, request: String(msg.request || "").slice(0, 2000), context: String(msg.context || "").slice(0, 2000) });
       return { ok: true, id };
     }
-    if (msg.type === "stop") { if (task && task.status === "running") { task.stop = true; const w = waiters.get(task.id); if (w) { waiters.delete(task.id); w(false); } } return { ok: true }; }
-    if (msg.type === "answer") { if (task) { const w = waiters.get(task.id); if (w) { waiters.delete(task.id); w(msg.choice ? msg.choice : !!msg.yes); } } return { ok: true }; }
+    if (msg.type === "stop") { if (task && task.status === "running") { task.stop = true; settle(task.id, false); } return { ok: true }; }
+    if (msg.type === "answer") { // o site só pode continuar um pedido de ajuda ou NEGAR; aprovar é na janela da extensão
+      if (!task || !task.waiting) return { ok: true };
+      const yes = !!(msg.choice || msg.yes);
+      if (yes && task.waiting.kind !== "help") return { error: "Confirme na janela da extensão Jarvis." };
+      settle(task.id, yes);
+      return { ok: true };
+    }
     if (msg.type === "open") { // abrir um site: SEMPRE na aba do Jarvis (nunca em outra aba)
       if (task && task.status === "running") return { error: "O Jarvis está no meio de uma tarefa. Espere ou clique em Parar." };
       let u; try { u = new URL(String(msg.url || "")); } catch { return { error: "endereço inválido" }; }
       if (!/^https?:$/.test(u.protocol)) return { error: "só abro sites http/https" };
-      if (msg.allow) { const st = await chrome.storage.local.get(["allowedSites"]).catch(() => ({})); const l = new Set(st.allowedSites || []); l.add(String(msg.allow)); await chrome.storage.local.set({ allowedSites: [...l] }).catch(() => {}); }
       const tabId = await jarvisTab();
       await chrome.tabs.update(tabId, { url: u.href, active: true }).catch(() => {});
       const t = await chrome.tabs.get(tabId).catch(() => null); if (t) chrome.windows.update(t.windowId, { focused: true }).catch(() => {});

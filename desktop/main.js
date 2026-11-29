@@ -7,6 +7,8 @@ const { spawn } = require("child_process");
 const path = require("path");
 const control = require("./control.js");
 const { CopilotBrowser } = require("./web.js");
+const risk = require("./risk.js");
+const fs = require("fs");
 const browser = new CopilotBrowser(() => win, (st) => { if (win && !win.isDestroyed()) win.webContents.send("web:panel", st); });
 browser.onStop = () => { if (win && !win.isDestroyed()) win.webContents.send("web:stop"); }; // botão "Parar" da pílula na janela do Copiloto
 
@@ -27,13 +29,38 @@ if (process.platform === "win32") app.setAppUserModelId("com.jornalolhe.iacounci
 app.on("second-instance", () => { openWindow(); });
 function openWindow() { if (!win || win.isDestroyed()) { createWindow(); return; } if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
 
-// ---------- extensão sempre atualizada (pasta fixa + o app baixa as versões novas) ----------
+// ---------- permissão e confirmação nativas (a página do site não consegue responder por você) ----------
+const GRANT_IDLE = 2 * 60 * 1000; // a permissão "nesta tarefa" vence após 2 min sem uso
+let grantUntil = 0, askingControl = null;
+const prefsFile = () => path.join(app.getPath("userData"), "jarvis-prefs.json");
+function readPrefs() { try { return JSON.parse(fs.readFileSync(prefsFile(), "utf8")) || {}; } catch { return {}; } }
+function writePrefs(p) { try { fs.writeFileSync(prefsFile(), JSON.stringify({ ...readPrefs(), ...p })); } catch {} }
+async function nativeAsk(message, detail, buttons) {
+  const parent = win && !win.isDestroyed() && win.isVisible() ? [win] : [];
+  const r = await dialog.showMessageBox(...parent, { type: "warning", title: "Jarvis", message, detail, buttons, defaultId: buttons.length - 1, cancelId: buttons.length - 1, noLink: true });
+  return r.response;
+}
+async function pcConsent() {
+  if (!readPrefs().pcAlways && Date.now() >= grantUntil) {
+    if (!askingControl) askingControl = nativeAsk("Permitir que o Jarvis controle este PC?", "Ele vai ver a tela, mover o mouse e digitar. Pare a qualquer momento com Ctrl+Shift+Q.", ["Permitir nesta tarefa", "Sempre permitir", "Não"]).finally(() => { askingControl = null; });
+    const r = await askingControl;
+    if (r === 2) throw new Error("EMERGENCIA: você não permitiu o controle do PC");
+    if (r === 1) writePrefs({ pcAlways: true });
+  }
+  grantUntil = Date.now() + GRANT_IDLE;
+}
+const confirmRisk = async (what) => (await nativeAsk("Ação sensível. Posso fazer?", String(what).slice(0, 200), ["Pode fazer", "Não"])) === 0;
+browser.onRisk = confirmRisk;
+
+// ---------- extensão sempre atualizada (pasta fixa + o app copia as versões que vêm no instalador) ----------
 // se você já usa a pasta antiga no navegador, continua nela (assim a atualização automática não quebra)
 const EXT_DIR = (() => { const old = path.join(app.getPath("home"), "IA-Council-Extensao"); try { if (require("fs").existsSync(path.join(old, "manifest.json"))) return old; } catch {} return path.join(app.getPath("home"), "Jarvis-Extensao"); })();
 let extState = { dir: EXT_DIR, version: extsync.localVersion(EXT_DIR), last: 0, error: "" };
 async function syncExt(manual) {
   try {
-    const r = await extsync.sync(EXT_DIR);
+    // vem junto do app instalado (nada é baixado do site)
+    const source = app.isPackaged ? path.join(process.resourcesPath, "extension") : path.join(__dirname, "..", "extension");
+    const r = await extsync.sync(EXT_DIR, source);
     extState = { dir: EXT_DIR, version: r.version, last: Date.now(), error: "", updated: r.updated };
     if (r.updated && r.from && Notification.isSupported()) new Notification({ title: "Jarvis", body: `Extensão atualizada para ${r.version}. Ela se recarrega sozinha no navegador.`, icon: path.join(__dirname, "icon.png") }).show();
   } catch (e) { extState.error = e.message; if (manual) throw e; }
@@ -56,6 +83,7 @@ function makeTray() {
     { label: "Abrir Jarvis", click: openWindow },
     { label: "Atualizar extensão agora", click: () => syncExt(true).then((s) => new Notification({ title: "Jarvis", body: s.updated ? "Extensão atualizada para " + s.version : "A extensão já está na versão mais nova (" + s.version + ")." }).show(), (err) => dialog.showErrorBox("Jarvis", "Não consegui atualizar a extensão: " + err.message)) },
     { label: "Abrir pasta da extensão", click: () => shell.openPath(EXT_DIR) },
+    { label: "Pedir permissão antes de mexer no PC", click: () => { grantUntil = 0; writePrefs({ pcAlways: false }); } },
     { type: "separator" },
     { label: "Sair", click: () => { app.isQuitting = true; app.quit(); } },
   ]));
@@ -116,6 +144,7 @@ ipcMain.handle("pc:info", async (e) => {
 
 ipcMain.handle("pc:shot", async (e) => {
   guard(e);
+  await pcConsent();
   if (glow && !glow.isDestroyed()) glow.webContents.executeJavaScript(`mv(null,null,"think")`).catch(() => {}); // cursor: "olhando a tela"
   const d = screen.getPrimaryDisplay();
   const pw = Math.round(d.size.width * d.scaleFactor), ph = Math.round(d.size.height * d.scaleFactor);
@@ -139,8 +168,10 @@ ipcMain.handle("pc:act", async (e, a) => {
   // parada de emergência: mouse no canto superior esquerdo
   const cur = screen.getCursorScreenPoint(), d = screen.getPrimaryDisplay();
   if (cur.x - d.bounds.x <= 2 && cur.y - d.bounds.y <= 2) throw new Error("EMERGENCIA: o mouse está no canto superior esquerdo");
+  await pcConsent();
   const [w, h] = await physSize();
   const steps = control.plan(a, w, h);
+  if (risk.dangerousKeys(a) && !(await confirmRisk("Apertar Delete (pode apagar arquivos)"))) throw new Error("EMERGENCIA: você não autorizou a tecla Delete");
   if (a && a.point) await aiCursor(a.point, /click/.test(a.type) ? "click" : a.type === "type" ? "type" : "");
   else if (glow && !glow.isDestroyed()) glow.webContents.executeJavaScript(`mv(null,null,${JSON.stringify(a && a.type === "type" ? "type" : "")})`).catch(() => {});
   for (const s of steps) {
@@ -148,12 +179,15 @@ ipcMain.handle("pc:act", async (e, a) => {
     if (s.sleep) await sleep(s.sleep);
     else if (s.cmd) await psCmd(s.cmd);
     else if (s.paste !== undefined) {
-      const prev = clipboard.readText();
+      // guarda e devolve texto, formatação e imagem copiada
+      const image = clipboard.readImage();
+      const prev = { text: clipboard.readText(), html: clipboard.readHTML(), rtf: clipboard.readRTF(), ...(image.isEmpty() ? {} : { image }) };
       clipboard.writeText(s.paste);
       await sleep(80);
       await psCmd("key " + control.vk("ctrl") + "+" + control.vk("v"));
       await sleep(250);
-      clipboard.writeText(prev);
+      clipboard.clear();
+      if (prev.text || prev.html || prev.rtf || prev.image) clipboard.write(prev);
     }
   }
   return { ok: true, done: control.describe(a) };
@@ -313,6 +347,7 @@ ipcMain.handle("pc:mini", (e, on) => {
     win.setBounds({ width: 440, height: 600, x: wa.x + wa.width - 456, y: wa.y + wa.height - 616 });
     showGlow();
   } else if (normalBounds) {
+    grantUntil = 0; // fim da tarefa: a permissão "nesta tarefa" acaba
     hideGlow();
     win.setAlwaysOnTop(false);
     win.setBounds(normalBounds.bounds);
