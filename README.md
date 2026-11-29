@@ -47,6 +47,7 @@ Como o Claude in Chrome: o Copiloto ganha uma **janela de navegador só dele** e
 
 ### App para Windows (`desktop/`)
 - Electron que abre o site oficial numa janela própria e expõe `window.iaDesktop` (print da tela, ações de mouse/teclado, modo painel) **só para o site oficial**.
+- **Mira por elementos reais:** `input.ps1` lê botões, campos e itens da janela em foco (UI Automation) e o agente clica pelo número do elemento, com a posição exata. Tarefas conhecidas (ex.: trocar o Spotify para o Echo/Alexa) seguem um roteiro fixo (`api/_pcagent.js`), sem depender de IA. Se a tela não muda ou o mesmo clique não adianta, ele para e pede ajuda.
 - Mouse e teclado via `input.ps1` (PowerShell + `user32.dll`, sem dependências nativas); acentos são digitados colando pela área de transferência.
 - A cada passo: print → `/api/copilot` (estágio `act`, Qwen no Groq; reservas: OpenRouter e Gemini) identifica os elementos e escolhe UMA ação → o app executa → repete (máx. 25).
 - Segurança: não digita senhas (para e pede), pede confirmação antes de enviar/comprar/apagar, ignora instruções que aparecem na tela. **Parar:** botão Parar, **Ctrl+Shift+Q** ou mouse no canto superior esquerdo.

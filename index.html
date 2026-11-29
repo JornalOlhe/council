@@ -2149,6 +2149,9 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
     // ver a tela
     if (/\b(minha tela|a tela|na tela|da tela|meu monitor|o que (est[aá]|tem) (aberto|na tela)|print da tela)\b/i.test(s) && /\b(olh|v[eê]|vej|analis|l[eê]|leia|diga|explic|ajud|o que|qual|tem|confer|ach)/i.test(s) && !/\b(cliqu|digit|abr|fech|escrev|mexa|mova|arrast)\w*/i.test(s))
       return { say: "Vou olhar sua tela.", actions: [{ type: "screen", question: s }] };
+    // trocar o Spotify para o Echo/Alexa: sempre no PC
+    if (/spotify/i.test(s) && /\b(echo|eco|alexa)\b/i.test(s) && /\b(troc|troqu|mud|pass|transf|conect|alter|jog)/i.test(s))
+      return { say: "Vou trocar o dispositivo do Spotify no seu PC.", actions: [{ type: "pc", goal: s }] };
     // tarefas no computador (programas, arquivos, mouse/teclado)
     if ((/\b(no meu (pc|computador|notebook)|no (pc|computador|notebook)|use o mouse|mexa no mouse)\b/i.test(s) ||
          (/^(abr[aei]\w*|abre|use|usa|cliqu\w*|clica|digit\w*|escrev\w*|fech\w*|minimiz\w*|maximiz\w*|troqu\w*|troca|mud[ae] para|v[aá] para|salv\w*|cri[ae]\w*|renomei\w*|arrast\w*|aperte|pressione)\b/i.test(s) &&
@@ -2358,8 +2361,10 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
     pc.running = card;
     stopBtn.onclick = function () { stopped = true; stopBtn.disabled = true; stopBtn.textContent = "Parando…"; };
     pc.stopHook = function () { stopBtn.onclick(); };
-    var step = 0;
+    var step = 0, busy = 0, hist = [], lastSig = null;
     function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    // resumo da tela (sem textos e barras que mudam sozinhos) para saber se a ação fez efeito
+    function uiSig(ui) { return ui && ui.elements.length ? ui.window + "|" + ui.elements.filter(function (e) { return !e.bar && e.kind !== "texto" && e.kind !== "controle"; }).map(function (e) { return e.name + "@" + e.point.join(","); }).join(";") : null; }
     function loop() {
       if (stopped) return finish("stopped", "Parado por você.", "err");
       if (step >= MAX) return finish("max", "Parei depois de " + MAX + " passos. Peça para continuar se precisar.", "err");
@@ -2369,12 +2374,16 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
       return pcScreenshot().then(function (sh) {
         shot = sh; showShot(shot, null);
         if (stopped) throw { stop: true };
+        var sig = uiSig(shot.ui), prev = hist[hist.length - 1];
+        if (prev && prev.changed === null && sig && lastSig) { prev.changed = sig !== lastSig; if (!prev.changed) log.steps.push("(a tela NÃO mudou depois desse passo)"); }
+        lastSig = sig;
         nowLine("Identificando o que tem na tela…");
         return fetch("/api/copilot", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ stage: "act", goal: goal, request: data.request || goal, context: data.ctx || "", plan: log.plan || "", image: shot.image, steps: log.steps, cursor: shot.cursor, os: pc.os }) })
-          .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "Erro " + r.status); return j; }); });
+          body: JSON.stringify({ stage: "act", goal: goal, request: data.request || goal, context: data.ctx || "", plan: log.plan || "", image: shot.image, steps: log.steps, cursor: shot.cursor, os: pc.os, ui: shot.ui || null, history: hist.slice(-8) }) })
+          .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var er = new Error(j.error || "Erro " + r.status); er.status = r.status; throw er; } return j; }); });
       }).then(function (plan) {
         if (stopped) throw { stop: true };
+        busy = 0;
         showShot(shot, plan);
         if (plan.plan && !log.plan) { log.plan = plan.plan; line("Plano: " + plan.plan); }
         var a = plan.action;
@@ -2384,6 +2393,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
           return askUser("✋ " + plan.say, "Já fiz, continuar", "Encerrar").then(function (go) {
             if (!go || stopped) return finish("stopped", "Encerrado.", "err");
             log.steps.push("O usuário resolveu e pediu para continuar.");
+            hist = []; lastSig = null;
             return loop();
           });
         }
@@ -2392,6 +2402,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
           if (stopped) throw { stop: true };
           if (!ok) { log.steps.push("Usuário NÃO autorizou: " + plan.say); return finish("stopped", "Cancelado: você não autorizou.", "err"); }
           nowLine(plan.say);
+          if (plan.key) hist.push({ key: plan.key, changed: null });
           var seq = [a].concat(plan.then || []), done = [];
           var run = seq.reduce(function (p, x) {
             return p.then(function () {
@@ -2414,6 +2425,8 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
       }).catch(function (e) {
         if (e && e.stop) return finish("stopped", "Parado por você.", "err");
         if (e && e.emergency) return finish("stopped", "Parada de emergência: " + e.message + ".", "err");
+        // modelos gratuitos ocupados: espera e tenta de novo em vez de desistir
+        if (e && e.status === 502 && busy < 2) { busy++; step--; nowLine("As IAs estão ocupadas, tentando de novo…"); return wait(9000).then(loop); }
         return finish("error", (e && e.message) || "Falha inesperada.", "err");
       });
     }
