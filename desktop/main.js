@@ -35,10 +35,15 @@ let grantUntil = 0, askingControl = null;
 const prefsFile = () => path.join(app.getPath("userData"), "jarvis-prefs.json");
 function readPrefs() { try { return JSON.parse(fs.readFileSync(prefsFile(), "utf8")) || {}; } catch { return {}; } }
 function writePrefs(p) { try { fs.writeFileSync(prefsFile(), JSON.stringify({ ...readPrefs(), ...p })); } catch {} }
+let asking = 0; // enquanto há uma confirmação aberta, o Jarvis não mexe no mouse/teclado (nem a voz nem a IA respondem por você)
+const refuseWhileAsking = () => { if (asking) throw new Error("há uma confirmação aberta na tela: responda clicando"); };
 async function nativeAsk(message, detail, buttons) {
   const parent = win && !win.isDestroyed() && win.isVisible() ? [win] : [];
-  const r = await dialog.showMessageBox(...parent, { type: "warning", title: "Jarvis", message, detail, buttons, defaultId: buttons.length - 1, cancelId: buttons.length - 1, noLink: true });
-  return r.response;
+  asking++;
+  try {
+    const r = await dialog.showMessageBox(...parent, { type: "warning", title: "Jarvis", message, detail, buttons, defaultId: buttons.length - 1, cancelId: buttons.length - 1, noLink: true });
+    return r.response;
+  } finally { asking--; }
 }
 async function pcConsent() {
   if (!readPrefs().pcAlways && Date.now() >= grantUntil) {
@@ -73,20 +78,43 @@ ipcMain.handle("ext:info", (e) => { guard(e); return extState; });
 ipcMain.handle("ext:sync", async (e) => { guard(e); return syncExt(true); });
 ipcMain.handle("ext:open", (e) => { guard(e); shell.openPath(EXT_DIR); return true; });
 
+// "Hey Jarvis": com ele ligado, a janela escondida continua ouvindo e o app já inicia ouvindo junto com o Windows
+// vem ligado; desliga (e religa) pelo ícone perto do relógio
+let wakeOn = false, hideNoticed = false, wakeItem = null;
+const wakeWanted = () => readPrefs().wake !== false;
+function paintWake(on) { if (wakeItem) wakeItem.checked = on; if (tray) tray.setToolTip(on ? "Jarvis · diga “Hey Jarvis”" : "Jarvis"); }
+ipcMain.handle("wake:active", (e, on) => {
+  guard(e); wakeOn = !!on; writePrefs({ wake: wakeOn }); paintWake(wakeOn);
+  if (wakeOn && !readPrefs().wakeNoticed && Notification.isSupported()) { // avisa uma vez que o microfone fica ouvindo
+    writePrefs({ wakeNoticed: true });
+    new Notification({ title: "Jarvis está ouvindo", body: "Diga “Hey Jarvis” e faça o pedido. Para desligar, clique com o botão direito no ícone perto do relógio.", icon: path.join(__dirname, "icon.png") }).show();
+  }
+  return true;
+});
+ipcMain.handle("wake:show", (e) => { guard(e); if (win && !win.isDestroyed() && !win.isVisible()) win.showInactive(); return true; }); // mostra sem roubar o foco
+function setWake(on) {
+  wakeOn = on; writePrefs({ wake: on }); paintWake(on);
+  const send = () => win.webContents.send("wake:set", on);
+  if (win && !win.isDestroyed()) send(); else if (on) { createWindow(true); win.webContents.once("did-finish-load", () => setTimeout(send, 1500)); }
+}
+
 // fica na bandeja (perto do relógio) para manter a extensão atualizada mesmo com a janela fechada
 let tray = null;
 function makeTray() {
   if (tray || process.platform !== "win32") return;
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "icon.png")).resize({ width: 16, height: 16 }));
   tray.setToolTip("Jarvis");
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const menu = Menu.buildFromTemplate([
     { label: "Abrir Jarvis", click: openWindow },
     { label: "Atualizar extensão agora", click: () => syncExt(true).then((s) => new Notification({ title: "Jarvis", body: s.updated ? "Extensão atualizada para " + s.version : "A extensão já está na versão mais nova (" + s.version + ")." }).show(), (err) => dialog.showErrorBox("Jarvis", "Não consegui atualizar a extensão: " + err.message)) },
     { label: "Abrir pasta da extensão", click: () => shell.openPath(EXT_DIR) },
     { label: "Pedir permissão antes de mexer no PC", click: () => { grantUntil = 0; writePrefs({ pcAlways: false }); } },
+    { id: "wake", label: "Ouvir “Hey Jarvis”", type: "checkbox", checked: wakeWanted(), click: (item) => setWake(item.checked) },
     { type: "separator" },
     { label: "Sair", click: () => { app.isQuitting = true; app.quit(); } },
-  ]));
+  ]);
+  wakeItem = menu.getMenuItemById("wake");
+  tray.setContextMenu(menu);
   tray.on("click", openWindow);
 }
 
@@ -168,6 +196,7 @@ ipcMain.handle("pc:act", async (e, a) => {
   // parada de emergência: mouse no canto superior esquerdo
   const cur = screen.getCursorScreenPoint(), d = screen.getPrimaryDisplay();
   if (cur.x - d.bounds.x <= 2 && cur.y - d.bounds.y <= 2) throw new Error("EMERGENCIA: o mouse está no canto superior esquerdo");
+  refuseWhileAsking();
   await pcConsent();
   const [w, h] = await physSize();
   const steps = control.plan(a, w, h);
@@ -175,6 +204,7 @@ ipcMain.handle("pc:act", async (e, a) => {
   if (a && a.point) await aiCursor(a.point, /click/.test(a.type) ? "click" : a.type === "type" ? "type" : "");
   else if (glow && !glow.isDestroyed()) glow.webContents.executeJavaScript(`mv(null,null,${JSON.stringify(a && a.type === "type" ? "type" : "")})`).catch(() => {});
   for (const s of steps) {
+    refuseWhileAsking();
     if (stopFlag) { stopFlag = false; throw new Error("EMERGENCIA: parada pedida pelo atalho Ctrl+Shift+Q"); }
     if (s.sleep) await sleep(s.sleep);
     else if (s.cmd) await psCmd(s.cmd);
@@ -345,6 +375,7 @@ ipcMain.handle("pc:mini", (e, on) => {
     const wa = screen.getPrimaryDisplay().workArea;
     win.setAlwaysOnTop(true, "screen-saver");
     win.setBounds({ width: 440, height: 600, x: wa.x + wa.width - 456, y: wa.y + wa.height - 616 });
+    if (!win.isVisible()) win.showInactive();
     showGlow();
   } else if (normalBounds) {
     grantUntil = 0; // fim da tarefa: a permissão "nesta tarefa" acaba
@@ -358,8 +389,9 @@ ipcMain.handle("pc:mini", (e, on) => {
   return true;
 });
 
-function createWindow() {
+function createWindow(hidden) {
   win = new BrowserWindow({
+    show: !hidden,
     width: 1280, height: 820, minWidth: 380, minHeight: 480,
     title: "Jarvis", backgroundColor: "#1f1e1d", autoHideMenuBar: true,
     icon: path.join(__dirname, "icon.png"),
@@ -382,8 +414,14 @@ function createWindow() {
     if (input.type === "keyDown" && input.key === "F5") win.webContents.reload();
     if (input.type === "keyDown" && input.control && input.shift && input.key.toLowerCase() === "i") win.webContents.toggleDevTools();
   });
-  win.on("close", (e) => { if (voiceOn && !app.isQuitting) { e.preventDefault(); win.hide(); } }); // conversa por voz continua com a janela escondida
+  win.on("close", (e) => { // conversa por voz e "Hey Jarvis" continuam com a janela escondida
+    if (!(voiceOn || wakeOn) || app.isQuitting) return;
+    e.preventDefault(); win.hide();
+    if (wakeOn && !hideNoticed && Notification.isSupported()) { hideNoticed = true; new Notification({ title: "Jarvis", body: "Continuo ouvindo “Hey Jarvis” na bandeja. Para desligar, clique com o botão direito no ícone.", icon: path.join(__dirname, "icon.png") }).show(); }
+  });
   win.on("closed", () => { browser.attached = false; browser.onResize = null; browser.working = false; });
+  // iniciou sem internet (ex.: junto com o Windows): tenta de novo, para o "Hey Jarvis" voltar sozinho
+  win.webContents.on("did-fail-load", (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => { if (win && !win.isDestroyed()) win.loadURL(SITE); }, 15000); });
   win.loadURL(SITE);
 }
 
@@ -404,6 +442,7 @@ app.whenReady().then(() => {
   });
   const background = process.argv.includes("--background");
   if (!background) createWindow();
+  else if (wakeWanted()) createWindow(true); // iniciou com o Windows: já fica ouvindo o chamado
   if (process.platform === "win32") startPS();
   setupUpdates();
   makeTray();
@@ -411,5 +450,6 @@ app.whenReady().then(() => {
   if (app.isPackaged && process.platform === "win32") app.setLoginItemSettings({ openAtLogin: true, args: ["--background"] });
   syncExt(); setInterval(syncExt, 10 * 60 * 1000);
 });
+app.on("before-quit", () => { app.isQuitting = true; }); // sair e atualizar fecham de verdade
 app.on("will-quit", () => { globalShortcut.unregisterAll(); hideGlow(); if (ps) ps.kill(); });
 app.on("window-all-closed", () => { if (process.platform !== "win32" || !tray) app.quit(); }); // no Windows continua na bandeja
