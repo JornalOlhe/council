@@ -2,6 +2,7 @@
 // POST { stage: "plan", text, now, tz, history }  -> { say, actions[] }   (o site executa as ações)
 // POST { stage: "see", question, image }          -> { answer }           (Gemini olha a captura da tela)
 import { ask, askVision, buildProviders, EFFORTS } from "./council.js";
+import { actionKey, askHelp, cleanHistory, cleanUi, isRepeating, isStuck, richUi, spotifyDevice, uiText } from "./_pcagent.js";
 
 const ENGINES = ["google", "youtube", "maps", "imagens", "noticias", "shopping", "wikipedia", "mercadolivre", "amazon", "github", "spotify", "tradutor"];
 const TYPES = ["search", "open", "copy", "timer", "screen", "email", "whatsapp", "route", "pc", "web", "image", "file"];
@@ -37,6 +38,7 @@ REGRAS DE PRECISÃO:
 - AJA, não enrole: se der para cumprir com um padrão razoável, faça. Só pergunte quando for impossível seguir. O pedido pode vir de reconhecimento de voz: corrija palavras trocadas pelo sentido.
 - Pedido com CONTATO pelo NOME (ex.: "manda mensagem para a Ana") e PC conectado: NÃO peça o número. Use "pc": abrir o WhatsApp (app ou web.whatsapp.com), buscar o contato pelo nome, escrever a mensagem exata e pedir confirmação antes de enviar. Se houver mais de um contato parecido, perguntar. Sem PC conectado, use "whatsapp".
 - Documento (pdf/docx) sem tamanho pedido: pelo menos 600 palavras de conteúdo real, com seções e tabela.
+- Trocar onde o som toca (Spotify no Echo/Alexa/TV), saída de áudio, ou qualquer coisa em programa instalado: SEMPRE "pc" (nunca "web", "open" ou "search"), com o nome exato do aparelho no goal.
 - No goal de "pc", escreva o passo a passo concreto no Windows (abrir pela tecla Windows digitando o nome do programa, atalhos de teclado) e o resultado esperado no final.
 - Faça EXATAMENTE o que foi pedido, nem mais nem menos. Uma ação por tarefa do pedido, na ordem certa.
 - Se o usuário quer uma INFORMAÇÃO da internet ("pesquise X e me diga", "qual o preço", "me retorne", "veja se") ${app ? 'use "web" com um goal completo: o que buscar, onde, e EXATAMENTE o que trazer na resposta (formato, quantidade, campos).' : 'use "search" e diga em "say" que a extensão Jarvis deixa você buscar e trazer a resposta sozinho.'}
@@ -123,7 +125,18 @@ COMO PENSAR (sempre):
 4. Escolha a próxima ação mais direta e segura. Prefira atalhos de teclado confiáveis a cliques em ícones pequenos.
 Se um passo falhou, não repita igual: tente outro caminho (atalho, menu, pesquisar no Iniciar).
 
-Ações possíveis:
+COMO MIRAR (o mais importante):
+- Quando houver a lista ELEMENTOS REAIS, clique SEMPRE pelo número: {"type":"click","id":12}. A posição é exata. Leia o nome do elemento e confira que é mesmo o que você quer.
+- Use "point" só se o alvo está claramente visível na imagem e NÃO está na lista.
+- NUNCA clique "para ver o que acontece" nem em algo que você não sabe o que é. Se não achou o alvo: confira se o app certo está em foco, use a pesquisa do app, role, ou use ask_user dizendo o que falta.
+- Antes de clicar, o app certo precisa estar em foco. Se não está: tecla win, digitar o nome, Enter, esperar.
+
+APPS CONHECIDOS:
+- Spotify (tocar em outro aparelho, Echo/Alexa/TV): abrir o Spotify → botão "Conectar a um dispositivo" ("Connect to a device"), na barra do player embaixo à direita → clicar no nome do aparelho na lista. Pronto quando a barra mostrar que está ouvindo nele. Se o aparelho não aparece: ask_user (ligar o aparelho / vincular o Spotify no app Alexa).
+- Saída de som do Windows: hotkey win+ctrl+v (Windows 11) e clicar no aparelho. Wi-Fi/Bluetooth/volume: win+a. Configurações: win+i. Arquivos: win+e. Área de trabalho: win+d. Janela em outro monitor: win+shift+left.
+- WhatsApp: pesquisar o contato pelo nome na caixa de busca, abrir a conversa certa, conferir o nome no topo antes de escrever.
+
+Ações possíveis ("id" pode substituir "point" em click, double_click, right_click, scroll e type):
 - {"type":"click","point":[y,x]} | {"type":"double_click","point":[y,x]} | {"type":"right_click","point":[y,x]} | {"type":"move","point":[y,x]}
 - {"type":"drag","point":[y,x],"to":[y,x]}
 - {"type":"scroll","point":[y,x],"amount":-5}   (negativo = para baixo)
@@ -180,6 +193,24 @@ function forceConfirm(out) {
   const commits = acts.some((a) => a.type === "click" || a.type === "double_click" || (a.type === "type" && a.enter) || a.key === "enter" || a.key === "delete" || (a.keys || []).includes("delete"));
   if (commits && SENSITIVE.test(out.say)) out.confirm = "Ação sensível: " + out.say + " Posso fazer?";
   return out;
+}
+
+const TEXT_ONLY = `
+
+NESTE PASSO você NÃO recebe a imagem: decida só pela lista ELEMENTOS REAIS. Cliques SEMPRE com "id". Se a lista não basta para ter certeza, responda {"action":{"type":"look"}}.`;
+
+// troca "id" pela posição real do elemento; devolve os nomes clicados (ou null se o id não existe)
+function resolveIds(json, ui) {
+  const names = [];
+  const acts = [json && json.action, ...(Array.isArray(json && json.then) ? json.then : [])];
+  for (const [i, a] of acts.entries()) {
+    if (!a || a.id == null || a.id === "") { if (i === 0) names.push(""); continue; }
+    const el = ui && ui.elements.find((e) => e.id === Number(a.id));
+    if (!el) return null;
+    a.point = el.point;
+    if (/click|^type$/.test(a.type)) names.push(el.name); else if (i === 0) names.push("");
+  }
+  return names;
 }
 
 export function sanitizeAct(raw) {
@@ -339,14 +370,44 @@ export default async function handler(req, res) {
         `OBJETIVO DESTA TAREFA: ${goal}\n\n` + (plan ? `SEU PLANO:\n${plan}\n\n` : "") +
         `PASSOS JÁ FEITOS:\n${steps || "(nenhum ainda — este é o 1º passo: faça o plano)"}\n\n` +
         `Posição atual do mouse: ${JSON.stringify(pt(body.cursor) || "desconhecida")}\nAnalise a captura da tela atual e devolva o JSON com a próxima ação.`;
+      const ui = cleanUi(body.ui);
+      const history = cleanHistory(body.history);
+      // tarefas conhecidas: passo exato pelos elementos da tela, sem depender de IA
+      const quick = spotifyDevice(`${goal} ${request}`, ui, history);
+      if (quick) return send(200, { ...quick, model: "receita", provider: "Jarvis" });
+      if (isStuck(history)) return send(200, { ...askHelp("Fiz 3 tentativas e a tela não mudou, então parei para não sair clicando. Deixe a janela certa aberta (ou me diga onde clicar) e clique em continuar."), model: "trava", provider: "Jarvis" });
+      const withList = (max) => { const t = uiText(ui, max); return t ? t + "\n" + user : user; };
+      const finish = (json, r) => {
+        const targets = resolveIds(json, ui);
+        if (!targets) return null;
+        const out = sanitizeAct(json);
+        const risky = targets.find((n) => SENSITIVE.test(n));
+        if (!out.confirm && risky) out.confirm = `Ação sensível: clicar em "${risky}". Posso fazer?`;
+        out.key = actionKey(out.action, targets[0]);
+        if (isRepeating(history, out.key)) return { ...askHelp("Já tentei esse clique e não adiantou, então parei. Faça esse passo ou me explique onde é, e clique em continuar."), model: "trava", provider: "Jarvis" };
+        return { ...out, model: r.model, provider: r.provider };
+      };
+      // com a lista de elementos, um modelo de texto forte decide primeiro (mira exata e não gasta a cota de visão)
+      const groq = providers.find((p) => p.name === "Groq");
+      if (groq && richUi(ui)) {
+        try {
+          const r = await ask({ ...groq, fallback: null, noSwap: true }, ACT_SYSTEM(str(body.os, 20)) + TEXT_ONLY, withList(170), Math.min(deadline, Date.now() + 14000), { ...EFFORTS.medium, timeout: 14000 }, 2000);
+          const json = extractJSON(r);
+          const acts = json ? [json.action, ...(Array.isArray(json.then) ? json.then : [])] : [];
+          const blind = acts.some((a) => a && (a.type === "look" || (/click|drag|move/.test(a.type) && a.id == null)));
+          const out = json && !blind && finish(json, { model: groq.model, provider: groq.name });
+          if (out) return send(200, out);
+        } catch { /* segue para o modelo que vê a imagem */ }
+      }
       const eff = { ...EFFORTS.medium, timeout: 30000, hedge: 12000 };
       let lastErr = "";
       for (let tryN = 0; tryN < 2; tryN++) {
         try {
-          const r = await askVision(providers, ACT_SYSTEM(str(body.os, 20)), user, deadline, eff, 2200, [{ mime: m[1], data: m[2] }]);
+          const r = await askVision(providers, ACT_SYSTEM(str(body.os, 20)), withList(80), deadline, eff, 2000, [{ mime: m[1], data: m[2] }]);
           const json = extractJSON(r.text);
-          if (json) return send(200, { ...sanitizeAct(json), model: r.model, provider: r.provider });
-          lastErr = "resposta fora do formato";
+          const out = json && finish(json, r);
+          if (out) return send(200, out);
+          lastErr = json ? "o modelo apontou um elemento que não existe" : "resposta fora do formato";
         } catch (e) { lastErr = e.message; }
       }
       return send(502, { error: "Não consegui decidir o próximo passo: " + lastErr });
