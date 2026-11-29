@@ -157,6 +157,11 @@ async function physSize() {
   return [Math.round(d.size.width * d.scaleFactor), Math.round(d.size.height * d.scaleFactor)];
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function readUi() {
+  const [w, h] = await physSize();
+  const line = await psCmd("ui " + process.pid);
+  return control.uiList(JSON.parse(Buffer.from(line.slice(3), "base64").toString("utf8")), w, h);
+}
 
 // ---------- só o site oficial, carregado neste app, pode usar o controle ----------
 function trusted(e) {
@@ -174,6 +179,8 @@ ipcMain.handle("pc:shot", async (e) => {
   guard(e);
   await pcConsent();
   if (glow && !glow.isDestroyed()) glow.webContents.executeJavaScript(`mv(null,null,"think")`).catch(() => {}); // cursor: "olhando a tela"
+  // elementos reais da janela em foco (se falhar, o agente usa só a imagem)
+  const ui = process.platform === "win32" ? await readUi().catch(() => null) : null;
   const d = screen.getPrimaryDisplay();
   const pw = Math.round(d.size.width * d.scaleFactor), ph = Math.round(d.size.height * d.scaleFactor);
   const sources = await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: pw, height: ph } });
@@ -185,7 +192,7 @@ ipcMain.handle("pc:shot", async (e) => {
   const cur = screen.getCursorScreenPoint();
   return {
     image: "data:image/jpeg;base64," + img.toJPEG(64).toString("base64"),
-    width: pw, height: ph,
+    width: pw, height: ph, ui,
     cursor: [Math.round(((cur.y - d.bounds.y) / d.size.height) * 1000), Math.round(((cur.x - d.bounds.x) / d.size.width) * 1000)],
   };
 });

@@ -77,4 +77,33 @@ function describe(a) {
     scroll: "rolar", type: "digitar", key: "tecla " + (a && a.key), hotkey: "atalho " + ((a && a.keys) || []).join("+"), wait: "esperar" })[a && a.type] || String(a && a.type);
 }
 
-module.exports = { VK, vk, toPx, plan, describe };
+// Elementos reais da tela (saída do UI Automation) -> lista curta com número e posição 0..1000
+const UI_KIND = { Button: "botão", SplitButton: "botão", CheckBox: "caixa", ComboBox: "lista suspensa", Edit: "campo", Hyperlink: "link",
+  ListItem: "item", MenuItem: "menu", RadioButton: "opção", TabItem: "aba", TreeItem: "item", DataItem: "item", Slider: "controle", Text: "texto" };
+const UI_QUOTA = { "botão": 80, "item": 45, "link": 20, "texto": 30 }; // outros tipos: 15
+const UI_ALWAYS = /echo|alexa|dispositiv|aparelho|device/i; // nunca cortar o que costuma ser o alvo
+
+function uiList(raw, w, h) {
+  if (!raw || !(w > 0) || !(h > 0)) return null;
+  const elements = [], seen = new Set(), count = {};
+  const add = (row, bar) => {
+    if (!Array.isArray(row) || elements.length >= 180) return;
+    const [type, rawName, x, y, bw, bh] = row;
+    const kind = UI_KIND[type], name = String(rawName || "").replace(/\s+/g, " ").trim().slice(0, 100);
+    const cx = x + bw / 2, cy = y + bh / 2;
+    if (!kind || !name || !(cx >= 0 && cx < w && cy >= 0 && cy < h)) return;
+    const key = kind + "|" + name + "|" + Math.round(cx / 6) + "|" + Math.round(cy / 6);
+    if (seen.has(key)) return;
+    const q = bar ? "bar" : kind;
+    if (!UI_ALWAYS.test(name) && (count[q] || 0) >= (bar ? 15 : UI_QUOTA[kind] || 15)) return;
+    seen.add(key); count[q] = (count[q] || 0) + 1;
+    elements.push({ id: elements.length + 1, kind, name, point: [Math.round((cy / h) * 1000), Math.round((cx / w) * 1000)], ...(bar ? { bar: true } : {}) });
+  };
+  for (const row of Array.isArray(raw.items) ? raw.items : []) add(row, false);
+  for (const row of Array.isArray(raw.taskbar) ? raw.taskbar : []) add(row, true);
+  const r = Array.isArray(raw.rect) && raw.rect.length === 4 ? raw.rect : null;
+  const outside = !!r && (r[0] + r[2] / 2 < 0 || r[0] + r[2] / 2 >= w || r[1] + r[3] / 2 < 0 || r[1] + r[3] / 2 >= h);
+  return { window: String(raw.window || "").slice(0, 120), process: String(raw.process || "").slice(0, 60), outside, elements };
+}
+
+module.exports = { VK, vk, toPx, plan, describe, uiList };

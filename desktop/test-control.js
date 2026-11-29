@@ -18,3 +18,17 @@ assert.strictEqual(keyCode("Enter"), "Enter");
 assert.strictEqual(keyCode("arrowdown"), "Down");
 assert.throws(() => keyCode("ctrl+alt+del"), /não permitida/);
 console.log("15 testes do controle do PC e do navegador passaram");
+
+// lista de elementos reais: posição normalizada, fora da tela descartado, alvo nunca cortado
+{
+  const items = [["Button", "Tocar", 900, 500, 120, 80], ["Button", "Fora", 5000, 5000, 10, 10], ["Pane", "x", 0, 0, 10, 10]];
+  for (let i = 0; i < 100; i++) items.push(["ListItem", "música " + i, 10, i * 8, 100, 8]);
+  items.push(["ListItem", "Echo Dot de Ana", 1500, 900, 200, 40]);
+  const u = c.uiList({ window: "Spotify", process: "Spotify", rect: [0, 0, 1920, 1080], items, taskbar: [] }, 1920, 1080);
+  assert.deepStrictEqual(u.elements[0], { id: 1, kind: "botão", name: "Tocar", point: [500, 500] });
+  assert(!u.elements.some((e) => e.name === "Fora" || e.name === "x"));
+  assert.strictEqual(u.elements.filter((e) => e.name.startsWith("música")).length, 45);
+  assert(u.elements.some((e) => e.name === "Echo Dot de Ana"));
+  assert.strictEqual(u.outside, false);
+  assert.strictEqual(c.uiList({ rect: [2000, 0, 800, 600], items: [] }, 1920, 1080).outside, true);
+}
