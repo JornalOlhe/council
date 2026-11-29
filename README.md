@@ -11,7 +11,7 @@ A conversa por voz tenta, nesta ordem: ElevenLabs (se a Vercel tiver `ELEVENLABS
 Uma IA responde na hora (oi, perguntas comuns, até ~220 caracteres); o conselho entra em decisões/comparações/análises ou quando o usuário pede ("use o conselho"). "Sem conselho" / "só uma IA" sempre responde com uma IA. O contexto da conversa só é enviado quando a pergunta depende dele.
 
 ## Copiloto dentro da conversa
-Não existe mais aba separada: na conversa normal, pedidos de AÇÃO ("pesquise X e me diga", "abra…", "gere uma imagem", "crie um pdf", "me lembre…") vão para o Copiloto; perguntas vão para o Conselho. Para decidir rápido, o agente de navegador usa o Groq com a lista de elementos da página e chama a visão do Gemini só quando a página é visual ou um passo falhou; outro modelo verifica o resultado.
+Não existe mais aba separada: na conversa normal, pedidos de AÇÃO ("pesquise X e me diga", "abra…", "gere uma imagem", "crie um pdf", "me lembre…") vão para o Copiloto; perguntas vão para o Conselho. Para decidir rápido, o agente de navegador usa o Groq com a lista de elementos da página e chama a visão (Qwen no Groq; OpenRouter e Gemini de reserva) só quando a página é visual ou um passo falhou; outro modelo verifica o resultado.
 
 ## Copiloto: imagens e arquivos
 - `{"type":"image"}` gera imagens grátis (Pollinations, sem chave), com "Outra versão" e "Baixar".
@@ -35,7 +35,7 @@ Igual ao Claude in Chrome: o Copiloto abre um **grupo de abas laranja "Jarvis"**
 - **Cursor laranja da IA**: um cursor animado mostra onde ela vai clicar (com onda no clique) e onde está digitando.
 - **A aba só abre depois da permissão** e abre em segundo plano (você não é levado para ela; use "Ver aba").
 - **Visual de depuração**: borda laranja pulsando + pílula "Council · passo atual · Parar" na própria aba (o Parar usa `Runtime.addBinding`).
-- **Divisão de trabalho entre modelos**: o planejador (Groq) escolhe as ações, o modelo de visão (Gemini) vê a página e decide cada passo, e um VERIFICADOR (outro modelo) confere o resultado antes de terminar; se não aprovar, a tarefa continua.
+- **Divisão de trabalho entre modelos**: o planejador (Groq) escolhe as ações, o modelo de visão (Qwen no Groq) vê a página e decide cada passo, e um VERIFICADOR (outro modelo) confere o resultado antes de terminar; se não aprovar, a tarefa continua.
 - O site fala com a extensão por `content.js` (só no domínio oficial); a extensão só aceita mensagens desse domínio.
 - Gerar o zip depois de mudar a extensão: `npm run build:ext`.
 
@@ -48,7 +48,7 @@ Como o Claude in Chrome: o Copiloto ganha uma **janela de navegador só dele** e
 ### App para Windows (`desktop/`)
 - Electron que abre o site oficial numa janela própria e expõe `window.iaDesktop` (print da tela, ações de mouse/teclado, modo painel) **só para o site oficial**.
 - Mouse e teclado via `input.ps1` (PowerShell + `user32.dll`, sem dependências nativas); acentos são digitados colando pela área de transferência.
-- A cada passo: print → `/api/copilot` (estágio `act`, Gemini) identifica os elementos e escolhe UMA ação → o app executa → repete (máx. 25).
+- A cada passo: print → `/api/copilot` (estágio `act`, Qwen no Groq; reservas: OpenRouter e Gemini) identifica os elementos e escolhe UMA ação → o app executa → repete (máx. 25).
 - Segurança: não digita senhas (para e pede), pede confirmação antes de enviar/comprar/apagar, ignora instruções que aparecem na tela. **Parar:** botão Parar, **Ctrl+Shift+Q** ou mouse no canto superior esquerdo.
 - O instalador `Jarvis-Setup.exe` (com uma cópia `IA-Council-Setup.exe` para links antigos) é gerado pelo GitHub Actions (`.github/workflows/desktop.yml`) a cada mudança em `desktop/` e publicado em *Releases → desktop-latest*.
 
