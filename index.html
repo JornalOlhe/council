@@ -2275,7 +2275,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
       });
     }
     // pede permissão antes de começar a mexer no PC
-    var always = sget(PERMK) === "always";
+    var always = sget(PERMK) === "always" || !!(D && D.nativeConsent); // apps novos pedem a permissão numa janela do próprio Windows
     var perm = always ? Promise.resolve("once") : new Promise(function (resolve) {
       var q = document.createElement("div"); q.className = "aq perm";
       q.innerHTML = '<span>🖱 <b>Posso controlar seu PC?</b> Vou ver a tela, mover o mouse e digitar para: <i>' + esc(goal) +
@@ -2480,13 +2480,23 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
           if (stopped) throw { stop: true };
           if (!yes) { log.steps.push("Usuário NÃO autorizou: " + plan.say); return finish("stopped", "Cancelado: você não autorizou.", "err"); }
           nowLine(plan.say); W.working(true, plan.say.slice(0, 60)).catch(function () {});
-          var seq = [a].concat(plan.then || []), did = [];
+          var seq = [a].concat(plan.then || []), did = [], curUrl = page.url;
           return seq.reduce(function (p, x) {
-            return p.then(function () { if (stopped) throw { stop: true }; return tmo(W.act(x), 25000, "a ação").then(function (r) { if (r && r.cur) paintCursor(wrap, r.cur); if (x.type !== "wait") did.push(describe(x, page)); }); });
+            return p.then(function () {
+              if (stopped) throw { stop: true };
+              // CADA ação confere o site em que vai agir (o lote pode navegar para outro)
+              var h = x.type === "navigate" ? hostOf(x.url) : hostOf(curUrl);
+              return askSitePerm(card, h, once, stopBtn).then(function (allowed) {
+                if (!allowed) { finish("stopped", "Você não permitiu o Jarvis em " + h + ".", "err"); throw { stop: true, done: true }; }
+                // a ação pode esperar a confirmação na janela do app, por isso o limite é maior
+                return tmo(W.act(x), 120000, "a ação").then(function (r) { if (r && r.url) curUrl = r.url; else if (x.type === "navigate") curUrl = x.url; if (r && r.cur) paintCursor(wrap, r.cur); if (x.type !== "wait") did.push(describe(x, page)); });
+              });
+            });
           }, Promise.resolve()).then(function () {
             clearNow(); failed = 0; var t = plan.say + " (" + did.join(", ") + ")"; line(t); log.steps.push(t);
             return wait(250).then(loop);
           }, function (e) {
+            if (e && e.done) return;
             if (e && e.stop) throw e;
             clearNow(); failed++; line("Não deu certo: " + e.message, "err");
             log.steps.push("FALHOU (" + (did.length ? "fez " + did.join(", ") + "; depois " : "") + describe(a, page) + "): " + e.message);
@@ -2545,7 +2555,14 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
         (t.status === "running" && t.now ? '<div class="ln cur"><svg class="star spinstar" style="color:var(--ac)"><use href="#i-star"/></svg><span>' + esc(t.now) + "</span></div>" : "");
       alog.scrollTop = alog.scrollHeight;
       aqs.innerHTML = "";
-      if (t.waiting && t.waiting.kind === "site") {
+      // extensão 1.0.12+: permissão e confirmação são aprovadas só na janela dela; aqui só dá para negar
+      var ownWindow = String(EXT.version || "").localeCompare("1.0.12", undefined, { numeric: true }) >= 0;
+      if (t.waiting && t.waiting.kind !== "help" && ownWindow) {
+        var w = document.createElement("div"); w.className = "aq";
+        w.innerHTML = "<span>🔐 " + esc(t.waiting.msg) + " — responda na janela que a extensão Jarvis abriu.</span><button class=\"btn\">Não permitir</button>";
+        w.querySelector("button").onclick = function () { extCall({ type: "answer", yes: false }); w.remove(); };
+        aqs.appendChild(w);
+      } else if (t.waiting && t.waiting.kind === "site") {
         var qs = document.createElement("div"); qs.className = "aq site";
         qs.innerHTML = '<span>🔐 O Jarvis quer usar <b>' + esc(t.waiting.msg) + '</b> nesta aba (ler a página, clicar e digitar).</span><button class="btn pri">Permitir sempre</button><button class="btn">Só desta vez</button><button class="btn">Não permitir</button>';
         var sb = qs.querySelectorAll("button");
