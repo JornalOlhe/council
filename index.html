@@ -269,6 +269,7 @@ body.collapsed #openSide{display:grid}
 .shotwrap .acur b{position:absolute;left:12px;top:16px;background:#d97757;color:#fff;font:600 10px/1 system-ui;padding:3px 6px;border-radius:3px 8px 8px 8px;white-space:nowrap}
 .shotwrap .acur.typ b:after{content:" · digitando"}
 #voiceBtn.on{color:#fff;background:var(--ac)}
+#wakeBtn{width:auto;padding:0 8px;font-size:12px;white-space:nowrap}#wakeBtn.on{color:#fff;background:var(--ac)}
 .vdock{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:55;display:flex;align-items:center;gap:12px;width:min(520px,calc(100vw - 32px));padding:10px 10px 10px 12px;border-radius:18px;background:#262624f2;border:1px solid var(--line2);box-shadow:0 14px 44px #000a;backdrop-filter:blur(8px)}
 .vorb{flex:none;width:48px;height:48px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#e9967a,#c4633f);display:flex;align-items:center;justify-content:center;gap:3px;box-shadow:0 0 0 0 #d9775766;transition:box-shadow .15s}
 .vorb i{display:block;width:4px;border-radius:2px;background:#fff;height:calc(6px + var(--l,0) * 22px);transition:height .08s}
@@ -664,6 +665,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
       <button class="cb" id="plus" title="Adicionar" aria-label="Adicionar"><svg class="ico"><use href="#i-plus"/></svg></button>
       <button class="cb" id="mic" title="Ditar" aria-label="Ditar por voz"><svg class="ico"><use href="#i-mic"/></svg></button>
       <button class="cb" id="voiceBtn" title="Conversar por voz com o Jarvis" aria-label="Conversar por voz"><svg class="ico"><use href="#i-voice"/></svg></button>
+      <button class="cb" id="wakeBtn" title="Ativar por voz: diga “Hey Jarvis”" aria-pressed="false">Hey Jarvis</button>
       <span class="sp"></span>
       <button class="send" id="go" disabled title="Enviar (Enter)" aria-label="Enviar"><svg class="s-up" style="width:16px;height:16px"><use href="#i-up"/></svg><svg class="s-enter" style="width:17px;height:17px"><use href="#i-enter"/></svg><span class="s-stop"></span></button>
     </div>
@@ -723,6 +725,8 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
 </div>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
 
+<script src="/wake/wake.js" charset="utf-8"></script>
+<script src="/wake/commands.js" charset="utf-8"></script>
 <script>
 (function () {
   "use strict";
@@ -1414,15 +1418,23 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
     }
     function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); if (audio) { try { audio.pause(); } catch (e) {} audio = null; } if (V.state === "speak") ui("listen"); }
     // ---- escuta contínua com detecção de fala (roda no áudio, funciona com a janela em segundo plano) ----
+    // "Hey Jarvis": em espera, o áudio só passa pelo detector local; nada é enviado até ouvir o chamado
+    var WK = { on: false, want: false, busy: false, det: null, buf: new Float32Array(1280), n: 0, pend: 0, session: false, woke: false, arm: null, idle: 0, gen: 0 };
+    var WAKE = window.JarvisWake, CMD = window.JarvisCommands;
+    // tarefas do Copiloto em andamento (as que ainda têm o botão Parar)
+    function running() { return [pc && pc.running, webBusy, extBusy].filter(function (c) { return c && c.querySelector(".stop"); }); }
     function onAudio(e) {
       var d = e.inputBuffer.getChannelData(0), sum = 0;
+      if (!V.on) { if (WK.on && !REC) feedWake(d); return; }
+      if (V.reading) return;
       for (var i = 0; i < d.length; i += 2) sum += d[i] * d[i];
       var rms = Math.sqrt(sum / (d.length / 2)), ms = d.length / ac.sampleRate * 1000;
       level = level * 0.6 + Math.min(1, rms * 9) * 0.4;
       if (V.state === "listen" && !V.muted) bars(level);
-      if (V.state !== "listen" || V.muted || busy) { voiceMs = 0; return; }
+      if (V.state !== "listen" || V.muted || busy) { voiceMs = 0; WK.idle = 0; return; }
       if (!speaking) floor = floor * 0.97 + rms * 0.03;
       var thr = Math.max(0.018, floor * 3.2);
+      if (WK.arm) return armed(rms > thr, ms);
       if (rms > thr) {
         voiceMs += ms; silenceMs = 0;
         if (!speaking && voiceMs > 110) startUtter();
@@ -1430,42 +1442,104 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
         silenceMs += ms;
         if (silenceMs > 700 || Date.now() - utterStart > 30000) endUtter(); // 0,7 s de silêncio = você terminou
       } else voiceMs = 0;
+      // chamado pelo "Hey Jarvis": 8 s sem fala e volta a só esperar o chamado (fica acordado enquanto há tarefa)
+      if (WK.session && !speaking && !running().length) { WK.idle += ms; if (WK.idle > 8000) stop(); } else WK.idle = 0;
+    }
+    // logo depois do chamado: espera até 6 s pelo comando (quem pausa depois de "Hey Jarvis" não é cortado)
+    function armed(loud, ms) {
+      var a = WK.arm; a.t += ms;
+      if (loud) { if (a.t > 500) a.voice += ms; else a.early += ms; a.silence = 0; } else a.silence += ms;
+      if (a.voice > 150) { WK.arm = null; silenceMs = a.silence; return; } // daqui em diante é uma fala normal
+      if (a.t > 6000) { WK.arm = null; if (a.voice + a.early > 300) endUtter(); else stop(); }
+    }
+    function feedWake(d) {
+      for (var i = 0; i < d.length; i++) {
+        WK.buf[WK.n++] = d[i];
+        if (WK.n < WK.buf.length) continue;
+        WK.n = 0;
+        if (!WK.det || WK.pend > 8) continue; // computador lento: descarta para não atrasar
+        WK.pend++;
+        WK.det.process(WK.buf.slice()).then(function (r) { WK.pend--; if (r.hit) onHit(); }, function (err) { WK.pend--; console.warn("[Jarvis voz] detector: " + (err && err.message)); });
+      }
+    }
+    function onHit() {
+      if (!WK.on || V.on || REC) return;
+      console.info("[Jarvis voz] ouvi o chamado");
+      WK.session = true; WK.idle = 0;
+      activate("Ouvindo. Pode falar.");
+      beep();
+      WK.woke = true; WK.arm = { t: 0, voice: 0, early: 0, silence: 0 };
+      startUtter();
+    }
+    function beep() {
+      try { var o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.12); } catch (e) {}
     }
     function startUtter() {
       speaking = true; silenceMs = 0; chunks = []; utterStart = Date.now();
-      try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); } catch (e) { speaking = false; return; }
-      rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+      try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); } catch (e) { speaking = false; WK.arm = null; return; }
+      var g = WK.gen;
+      rec.ondataavailable = function (e) { if (g === WK.gen && e.data && e.data.size) chunks.push(e.data); };
       rec.onstop = function () {
-        var blob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" }), dur = Date.now() - utterStart;
+        if (g !== WK.gen || !V.on) return; // conversa encerrada: nada é executado
+        var blob = new Blob(chunks, { type: (rec && rec.mimeType) || mime || "audio/webm" }), dur = Date.now() - utterStart, woke = WK.woke;
+        WK.woke = false;
         if (blob.size < 2500 || dur < 450) { ui("listen"); return; }
-        transcribe(blob);
+        transcribe(blob, woke);
       };
       rec.start(200); ui("listen");
     }
     function endUtter() { speaking = false; voiceMs = 0; if (rec && rec.state !== "inactive") rec.stop(); }
-    function transcribe(blob) {
+    function transcribe(blob, woke) {
       busy = true; ui("think", "Entendendo…");
-      var fr = new FileReader();
+      var fr = new FileReader(), g = WK.gen;
       fr.onload = function () {
         fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ audio: fr.result }) })
           .then(function (x) { return x.json(); }).then(function (j) {
-            var t = String((j && j.text) || "").trim();
-            if (!t || t.length < 2) { busy = false; ui("listen", "Não entendi. Pode repetir?"); return; }
+            if (g !== WK.gen || !V.on) return;
+            var raw = String((j && j.text) || "").trim();
+            if (raw.length < 2) { busy = false; ui("listen", "Não entendi. Pode repetir?"); return; }
+            var t = WAKE ? WAKE.stripWake(raw, woke) : raw; // "Jarvis, abre o YouTube" -> "abre o YouTube"
+            if (t.length < 2) { busy = false; WK.idle = 0; ui("listen", "Pode falar."); return; }
             ask(t);
-          }, function () { busy = false; ui("listen", "Falha ao entender o áudio. Fale de novo."); });
+          }, function () { if (g !== WK.gen) return; busy = false; ui("listen", "Falha ao entender o áudio. Fale de novo."); });
       };
       fr.readAsDataURL(blob);
     }
     var STOPW = /^(para|pare|chega|tchau|encerrar|encerra|desligar|desliga)( (a )?(conversa|voz|jarvis))?[.!]?$/i;
     function ask(text) {
+      var run = running();
+      if (run.length && CMD && taskVoice(text, run)) return;
       if (STOPW.test(text)) { say("Até mais!", function () { stop(); }); busy = false; return; }
+      var debate = /\b(debate|debater|debatam|conselho|discut|todas as ias|todos os modelos)\b/i.test(text), desk = window.iaDesktop;
+      // comandos simples (volume, janelas, digitar…) vão direto para o PC, sem esperar a IA
+      var quick = !debate && desk && pc.connected && CMD && CMD.quick(text);
+      if (quick) return runQuick(text, quick);
       ui("think", "Você: " + text);
-      V.mode = /\b(debate|debater|debatam|conselho|discut|todas as ias|todos os modelos)\b/i.test(text) ? "council" : "quick";
+      V.mode = debate ? "council" : "quick";
       if (curId && hasPending(curId)) { newChat(); }
       ta.value = text; autosize();
-      V.flag = true;
-      try { send(); } finally { V.flag = false; }
+      V.flag = true; V.forceCop = !!(!debate && CMD && CMD.isTask(text)); // pedido = faz na hora; pergunta = responde
+      if (WK.session && (V.forceCop || isAction(text))) showWin(); // pode aparecer uma confirmação: mostra sem roubar o foco
+      try { send(); } finally { V.flag = false; V.forceCop = false; }
       busy = false;
+    }
+    function showWin() { try { if (window.iaDesktop && iaDesktop.wake) iaDesktop.wake.show(); } catch (e) {} }
+    function runQuick(text, q) {
+      var g = WK.gen; ui("think", "Você: " + text);
+      q.actions.reduce(function (p, a) { return p.then(function () { if (g !== WK.gen) throw new Error("parado"); return window.iaDesktop.act(a); }); }, Promise.resolve())
+        .then(function () { if (g !== WK.gen) return; busy = false; say(q.say); },
+          function (e) { if (g !== WK.gen) return; busy = false; say(String((e && e.message) || e).replace(/^EMERGENCIA:\s*/, "")); });
+    }
+    // com tarefa em andamento: a voz para ou nega, mas NUNCA aprova uma confirmação
+    function taskVoice(text, run) {
+      var pend = run.map(function (c) { return c.querySelector(".aq"); }).filter(Boolean)[0];
+      var answer = function (t) { busy = false; if (V.state !== "speak") say(t); return true; };
+      if (CMD.isStop(text)) { run.forEach(function (c) { var b = c.querySelector(".stop"); if (b && !b.disabled) b.click(); }); return answer("Parei."); }
+      if (pend && CMD.isNo(text)) { var bs = pend.querySelectorAll("button"); bs[bs.length - 1].click(); return answer("Certo, não vou fazer."); } // o último botão é sempre o de negar
+      if (pend && /^(sim|pode( fazer| sim)?|confirm\w*|autorizo|permit\w*|ok)[.!]*$/i.test(text)) { showWin(); return answer("Para confirmar, clique na tela. Por voz eu só cancelo."); }
+      if (CMD.quick(text) || CMD.isPcCommand(text)) return answer("Estou no meio de uma tarefa. Para interromper, diga: para.");
+      if (WK.session) { busy = false; ui("listen", "Tarefa em andamento. Diga “para” para interromper."); return true; }
+      return false;
     }
     function newChat() { curId = null; $("chat").innerHTML = ""; $("chat").classList.add("hidden"); }
     // resposta pronta (conselho, conversa ou copiloto)
@@ -1488,34 +1562,103 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
       else go();
       function go() { try { say(t, function () { V.reading = false; V.on = false; V.state = "off"; }); } catch (e) { console.warn("[Jarvis voz] " + e.message); V.reading = false; V.on = false; V.state = "off"; } }
     };
+    var micP = null;
+    function openMic() {
+      if (stream) return Promise.resolve();
+      if (micP) return micP;
+      micP = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (s) {
+        micP = null; stream = s;
+        var AC = window.AudioContext || window.webkitAudioContext; ac = WK.want ? new AC({ sampleRate: 16000 }) : new AC(); // o detector usa 16 kHz
+        src = ac.createMediaStreamSource(stream); proc = ac.createScriptProcessor(WK.want ? 1024 : 2048, 1, 1);
+        proc.onaudioprocess = onAudio; src.connect(proc); proc.connect(ac.destination);
+        if (ac.state === "suspended") ac.resume().catch(function () {});
+        s.getAudioTracks()[0].onended = function () { if (stream !== s) return; if (V.on) stop(); closeMic(); setTimeout(reopenMic, 3000); }; // microfone desconectado
+      }, function (e) { micP = null; throw e; });
+      return micP;
+    }
+    function reopenMic() { if (WK.on && !stream) openMic().catch(function () { setTimeout(reopenMic, 5000); }); }
+    function closeMic() {
+      try { proc && proc.disconnect(); src && src.disconnect(); ac && ac.close(); } catch (e) {}
+      if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+      stream = ac = proc = src = null;
+    }
+    function activate(line) {
+      V.on = true; V.muted = false; busy = false; speaking = false; voiceMs = 0; silenceMs = 0;
+      $("vdock").classList.remove("hidden"); $("vdock").classList.remove("muted"); $("voiceBtn").classList.add("on");
+      ui("listen", line);
+      if (!ELEVEN) piperLoad().catch(function () {}); // voz natural grátis (fica pronta em segundo plano)
+      try { if (window.iaDesktop && iaDesktop.voiceActive) iaDesktop.voiceActive(true); } catch (e) {}
+    }
+    function micError(e) { toast(e && e.name === "NotAllowedError" ? "Permita o microfone para conversar por voz." : "Não consegui abrir o microfone."); }
     function start() {
       if (V.on) return;
       if (!navigator.mediaDevices || !window.MediaRecorder) { toast("Seu navegador não permite conversar por voz."); return; }
-      navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (s) {
-        stream = s; V.on = true; V.muted = false;
-        var AC = window.AudioContext || window.webkitAudioContext; ac = new AC();
-        src = ac.createMediaStreamSource(stream); proc = ac.createScriptProcessor(2048, 1, 1);
-        proc.onaudioprocess = onAudio; src.connect(proc); proc.connect(ac.destination);
-        $("vdock").classList.remove("hidden"); $("vdock").classList.remove("muted"); $("voiceBtn").classList.add("on");
-        ui("listen", "Fale com o Jarvis. Diga “use o debate” para o conselho discutir, ou “tchau” para encerrar.");
-        if (!ELEVEN) piperLoad().catch(function () {}); // voz natural grátis (fica pronta em segundo plano)
-        try { if (window.iaDesktop && iaDesktop.voiceActive) iaDesktop.voiceActive(true); } catch (e) {}
-      }, function (e) { toast(e && e.name === "NotAllowedError" ? "Permita o microfone para conversar por voz." : "Não consegui abrir o microfone."); });
+      openMic().then(function () {
+        if (V.on) return;
+        WK.session = false;
+        activate("Fale com o Jarvis. Diga “use o debate” para o conselho discutir, ou “tchau” para encerrar.");
+      }, micError);
     }
     function stop() {
-      V.on = false; speaking = false; busy = false; stopSpeaking();
+      V.on = false; WK.gen++; WK.session = false; WK.woke = false; WK.arm = null; speaking = false; busy = false; stopSpeaking();
       try { if (rec && rec.state !== "inactive") rec.stop(); } catch (e) {}
-      try { proc && proc.disconnect(); src && src.disconnect(); ac && ac.close(); } catch (e) {}
-      if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-      stream = ac = proc = src = rec = null; V.state = "off";
+      rec = null; V.state = "off";
+      if (!WK.on) closeMic(); else { WK.n = 0; if (WK.det) WK.det.reset(); } // volta a esperar o chamado
       $("vdock").classList.add("hidden"); $("voiceBtn").classList.remove("on");
       try { if (window.iaDesktop && iaDesktop.voiceActive) iaDesktop.voiceActive(false); } catch (e) {}
+    }
+    // ---- liga/desliga o "Hey Jarvis" ----
+    function paintWake() {
+      var b = $("wakeBtn"); b.classList.toggle("on", WK.on); b.disabled = WK.busy;
+      b.textContent = WK.busy ? "Carregando…" : "Hey Jarvis"; b.setAttribute("aria-pressed", WK.on ? "true" : "false");
+    }
+    function deskWake(on) { try { if (window.iaDesktop && iaDesktop.wake) iaDesktop.wake.active(on); } catch (e) {} }
+    function loadDetector() {
+      if (WK.det) return Promise.resolve();
+      var lib = window.ort ? Promise.resolve() : new Promise(function (res, rej) {
+        var el = document.createElement("script"); el.src = "/wake/ort/ort.wasm.min.js"; el.onload = res; el.onerror = function () { el.remove(); rej(new Error("não carregou a biblioteca de voz")); }; document.head.appendChild(el);
+      });
+      return lib.then(function () {
+        window.ort.env.wasm.numThreads = 1; window.ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/"; // 10 MB: vem do jsDelivr (versão fixa)
+        return WAKE.create(window.ort, { mel: "/wake/melspectrogram.onnx", emb: "/wake/embedding_model.onnx", word: "/wake/hey_jarvis_v0.1.onnx" });
+      }).then(function (det) { WK.det = det; });
+    }
+    function retryWake(e) { // ligando sozinho: se o microfone ainda não está pronto, tenta de novo
+      if (!(e && e.name === "NotAllowedError")) setTimeout(function () { if (sget("iac-wake") !== "0" && !WK.on) V.setWake(true, true); }, 15000);
+    }
+    V.setWake = function (on, quiet) {
+      sset("iac-wake", on ? "1" : "0"); // vale mesmo que ainda esteja carregando
+      if (on === WK.on || WK.busy) { if (!on) deskWake(false); return; }
+      if (!on) {
+        WK.on = false; WK.want = false; deskWake(false);
+        if (V.on) { if (WK.session) stop(); } else closeMic();
+        paintWake(); return;
+      }
+      if (!WAKE || !navigator.mediaDevices || !window.MediaRecorder) { toast("Seu navegador não permite o Hey Jarvis."); return; }
+      WK.busy = true; paintWake();
+      loadDetector().then(function () {
+        if (V.on) stop();
+        closeMic(); WK.want = true; return openMic();
+      }).then(function () {
+        WK.busy = false; WK.on = true; WK.n = 0; WK.det.reset(); deskWake(true); paintWake();
+        if (sget("iac-wake") === "0") return V.setWake(false);
+        if (!quiet) toast("Pronto: diga “Hey Jarvis”. Até ouvir o chamado, o áudio não sai deste computador.");
+      }, function (e) {
+        WK.busy = false; WK.want = false; paintWake(); console.warn("[Jarvis voz] Hey Jarvis: " + (e && e.message));
+        if (quiet) return retryWake(e);
+        if (e && e.name) micError(e); else toast("Não consegui ligar o Hey Jarvis: " + (e && e.message));
+      });
+    };
+    $("wakeBtn").onclick = function () { V.setWake(!WK.on); };
+    document.addEventListener("pointerdown", function () { if (ac && ac.state === "suspended") ac.resume().catch(function () {}); }, true);
+    if (window.iaDesktop && iaDesktop.wake) { // no app novo não há botão: fica sempre ligado (desliga pelo ícone perto do relógio)
+      $("wakeBtn").classList.add("hidden"); iaDesktop.wake.onSet(function (on) { V.setWake(on, true); });
     }
     V.toggle = function () { if (V.on) stop(); else start(); };
     $("voiceBtn").onclick = V.toggle;
     $("vEnd").onclick = stop;
     $("vOrb").onclick = function () { if (V.state === "speak") stopSpeaking(); };
-    $("vMute").onclick = function () { V.muted = !V.muted; $("vdock").classList.toggle("muted", V.muted); if (V.muted && speaking) { speaking = false; try { rec.stop(); } catch (e) {} } ui(V.state === "off" ? "listen" : V.state); };
+    $("vMute").onclick = function () { V.muted = !V.muted; $("vdock").classList.toggle("muted", V.muted); if (V.muted && speaking) { speaking = false; WK.arm = null; try { rec.stop(); } catch (e) {} } ui(V.state === "off" ? "listen" : V.state); };
     if (window.iaDesktop && window.iaDesktop.onVoiceToggle) window.iaDesktop.onVoiceToggle(function () { V.toggle(); });
     return V;
   })();
@@ -1851,7 +1994,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
   }
   function send() {
     var prompt0 = ta.value.trim();
-    if (appMode === "copilot" || (prompt0 && isAction(prompt0))) return sendCop();
+    if (appMode === "copilot" || (prompt0 && (isAction(prompt0) || (VOICE.flag && VOICE.forceCop)))) return sendCop();
     var prompt = prompt0; if (!prompt || (curId && hasPending(curId))) return;
     var sent = images.slice(), fl = files.slice(), rounds = prefs.rounds, mode = prefs.mode;
     var L = leaderMember();
@@ -2330,7 +2473,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
   }
 
   // ----- Navegador do Copiloto: tarefas em sites numa janela própria (sem mexer no mouse do usuário) -----
-  var webBusy = null, webStopHooked = false; // (objetos do app são congelados: nada de propriedades novas neles)
+  var webBusy = null, extBusy = null, webStopHooked = false; // (objetos do app são congelados: nada de propriedades novas neles)
   // ----- painel do navegador embutido no app (você vê tudo ao vivo) -----
   if (D && D.web && D.web.onPanel) {
     document.body.appendChild($("cpPanel")); // o painel fica na borda direita, depois da conversa
@@ -2580,6 +2723,7 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
         aqs.appendChild(q);
       }
       log.steps = (t.lines || []).map(function (l) { return l.t; });
+      if (t.status === "running") extBusy = card;
       if (t.status !== "running") {
         closed = true;
         log.status = t.status; log.result = (t.lines.length ? t.lines[t.lines.length - 1].t : ""); log.answer = t.answer || "";
@@ -3291,6 +3435,10 @@ body.in-chat .under .disc{font-size:12px;color:#8f8c84}
   };
 
   renderRecent(); if (prefs.app === "copilot") setApp("council"); autosize(); updSend(); ta.focus();
+  // "Hey Jarvis" liga sozinho no app; no navegador, assim que o microfone já estiver permitido. Só não liga se você desligou.
+  if (sget("iac-wake") === "0") { if (D && D.wake) D.wake.active(false); }
+  else if (D || sget("iac-wake") === "1") VOICE.setWake(true, true);
+  else if (navigator.permissions) navigator.permissions.query({ name: "microphone" }).then(function (p) { if (p.state === "granted") VOICE.setWake(true, true); }, function () {});
 })();
 </script>
 </body>
