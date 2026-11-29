@@ -540,9 +540,15 @@ const VISION_GEMINI = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-
 const VISION_GROQ = ["qwen/qwen3.8-27b"];
 const VISION_OPENROUTER = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "google/gemma-4-26b-a4b-it:free"];
 
-function retryDelayMs(e) {
-  const m = /retry(?:Delay)?["\s:]*"?(\d+(?:\.\d+)?)s/i.exec((e && e.body) || "");
-  return m ? Math.min(10 * 60000, Math.ceil(parseFloat(m[1]) * 1000)) : 90000;
+export function retryDelayMs(e) {
+  const body = (e && e.body) || "";
+  // Gemini: "retryDelay":"40s" · Groq: "try again in 1m2.5s" / "850ms"
+  const g = /try again in\s+(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)(ms|s))?/i.exec(body);
+  const m = /retry(?:Delay)?["\s:]*"?(\d+(?:\.\d+)?)s/i.exec(body);
+  let ms = 0;
+  if (g && (g[1] || g[2] || g[3])) ms = (+g[1] || 0) * 3600000 + (+g[2] || 0) * 60000 + (+g[3] || 0) * (g[4] === "ms" ? 1 : 1000);
+  else if (m) ms = parseFloat(m[1]) * 1000;
+  return ms ? Math.min(10 * 60000, Math.ceil(ms)) : 90000;
 }
 
 export function visionCandidates(providers) {
