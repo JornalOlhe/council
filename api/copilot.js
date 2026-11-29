@@ -34,6 +34,10 @@ ${app ? `- {"type":"web","goal":"..."}  usa o NAVEGADOR DO COPILOTO (uma janela 
 ` : ""}- {"type":"pc","goal":"..."}  CONTROLA O COMPUTADOR do usuário (vê a tela, move o mouse, clica, digita) para cumprir o objetivo descrito. O "goal" deve ser COMPLETO e autoexplicativo: inclua todos os detalhes do pedido (programas, textos exatos entre aspas, ordem das etapas). ${pc ? "O PC ESTÁ CONECTADO: use esta ação para qualquer coisa em programas, janelas, arquivos ou no próprio computador." : "O PC NÃO está conectado: se o pedido exigir mexer no computador, inclua esta ação mesmo assim (o site vai pedir para conectar)."}
 
 REGRAS DE PRECISÃO:
+- AJA, não enrole: se der para cumprir com um padrão razoável, faça. Só pergunte quando for impossível seguir. O pedido pode vir de reconhecimento de voz: corrija palavras trocadas pelo sentido.
+- Pedido com CONTATO pelo NOME (ex.: "manda mensagem para a Ana") e PC conectado: NÃO peça o número. Use "pc": abrir o WhatsApp (app ou web.whatsapp.com), buscar o contato pelo nome, escrever a mensagem exata e pedir confirmação antes de enviar. Se houver mais de um contato parecido, perguntar. Sem PC conectado, use "whatsapp".
+- Documento (pdf/docx) sem tamanho pedido: pelo menos 600 palavras de conteúdo real, com seções e tabela.
+- No goal de "pc", escreva o passo a passo concreto no Windows (abrir pela tecla Windows digitando o nome do programa, atalhos de teclado) e o resultado esperado no final.
 - Faça EXATAMENTE o que foi pedido, nem mais nem menos. Uma ação por tarefa do pedido, na ordem certa.
 - Se o usuário quer uma INFORMAÇÃO da internet ("pesquise X e me diga", "qual o preço", "me retorne", "veja se") ${app ? 'use "web" com um goal completo: o que buscar, onde, e EXATAMENTE o que trazer na resposta (formato, quantidade, campos).' : 'use "search" e diga em "say" que a extensão Jarvis deixa você buscar e trazer a resposta sozinho.'}
 - "say" curto (1-2 frases) dizendo o que vai acontecer. Não invente resultados que ainda não foram buscados.
@@ -427,7 +431,7 @@ export default async function handler(req, res) {
     for (const p of order) {
       try {
         const heavy = /\b(pdf|docx?|word|zip|csv|planilha|arquivo|site|c[oó]digo|curr[ií]culo|relat[oó]rio|apresenta)/i.test(text);
-        const out = await ask(p, PLAN_SYSTEM(now, tz, !!body.pc, !!body.app), user, deadline, { ...(heavy ? EFFORTS.medium : EFFORTS.low), timeout: 40000 }, heavy ? 12000 : 2500);
+        const out = await ask(p, PLAN_SYSTEM(now, tz, !!body.pc, !!body.app), user, deadline, { ...EFFORTS.medium, timeout: heavy ? 40000 : 20000 }, heavy ? 12000 : 3500);
         const json = extractJSON(out);
         if (!json) { errors.push(`${p.name}: resposta fora do formato`); continue; }
         return send(200, { ...sanitizePlan(json), by: p.name, model: p.lastUsed || p.model });

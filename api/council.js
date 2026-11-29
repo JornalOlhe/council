@@ -91,6 +91,7 @@ function reasoningParams(p, eff) {
   if (p.noEffort) return {};
   if (p.name === "OpenRouter") return { reasoning: { effort: eff.reason } };
   if (/gpt-oss/i.test(p.model)) return { reasoning_effort: eff.reason };
+  if (p.name === "Groq" && /qwen/i.test(p.model)) return { reasoning_effort: "low", reasoning_format: "hidden" };
   return {};
 }
 
@@ -536,7 +537,8 @@ export default async function handler(req, res) {
 // No plano grátis do Google cada modelo tem cota própria; se um der 429, tenta o próximo.
 const cooldown = new Map(); // "Provedor|modelo" -> até quando evitar
 const VISION_GEMINI = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemma-3-27b-it"];
-const VISION_OPENROUTER = ["nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-31b-it:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "google/gemma-4-26b-a4b-it:free"];
+const VISION_GROQ = ["qwen/qwen3.8-27b"];
+const VISION_OPENROUTER = ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", "google/gemma-4-26b-a4b-it:free"];
 
 function retryDelayMs(e) {
   const m = /retry(?:Delay)?["\s:]*"?(\d+(?:\.\d+)?)s/i.exec((e && e.body) || "");
@@ -552,10 +554,13 @@ export function visionCandidates(providers) {
     seen.add(k);
     out.push({ ...base, model, fallback, thinkIdx: 0, noSwap: true });
   };
-  const g = providers.find((p) => p.kind === "gemini");
-  if (g) { add(g, g.model, g.fallback); for (const m of VISION_GEMINI) add(g, m); }
+  // gratuitos que respondem primeiro (Groq e OpenRouter); Gemini fica de reserva
+  const q = providers.find((p) => p.name === "Groq");
+  if (q) for (const m of VISION_GROQ) add(q, m);
   const o = providers.find((p) => p.name === "OpenRouter");
   if (o) for (const m of VISION_OPENROUTER) add(o, m);
+  const g = providers.find((p) => p.kind === "gemini");
+  if (g) { add(g, g.model, g.fallback); for (const m of VISION_GEMINI) add(g, m); }
   return out;
 }
 
@@ -574,7 +579,7 @@ export async function askVision(providers, system, user, deadline, eff, maxToken
     } catch (e) {
       errors.push(`${c.name} ${c.model}: ${String(e.message).slice(0, 80)}`);
       if (e.status === 429) cooldown.set(c.name + "|" + c.model, Date.now() + retryDelayMs(e));
-      else if (e.status === 404 || e.status === 400) cooldown.set(c.name + "|" + c.model, Date.now() + 30 * 60000);
+      else if ([400, 401, 403, 404].includes(e.status)) cooldown.set(c.name + "|" + c.model, Date.now() + 30 * 60000);
       else if ([500, 502, 503].includes(e.status) || /tempo esgotado/.test(e.message)) cooldown.set(c.name + "|" + c.model, Date.now() + 30000);
     }
   }
