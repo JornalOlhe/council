@@ -30,6 +30,11 @@ contextBridge.exposeInMainWorld("iaDesktop", {
     sync: () => ipcRenderer.invoke("ext:sync").catch(clean),
     open: () => ipcRenderer.invoke("ext:open").catch(clean),
   },
+  wake: {
+    active: (on) => ipcRenderer.invoke("wake:active", !!on).catch(() => {}),
+    show: () => ipcRenderer.invoke("wake:show").catch(() => {}),
+    onSet: (cb) => { ipcRenderer.on("wake:set", (_e, on) => cb(!!on)); },
+  },
   voiceActive: (on) => ipcRenderer.invoke("voice:active", !!on).catch(() => {}),
   onVoiceToggle: (cb) => { ipcRenderer.on("voice:toggle", () => cb()); },
   onUpdate: (cb) => { ipcRenderer.on("app:update", (_e, st) => cb(st)); },

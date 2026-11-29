@@ -80,3 +80,11 @@ Os modelos podem ser trocados por `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODE
 npm run check   # node --check
 npm test        # lógica com fetch simulado
 ```
+
+## "Hey Jarvis" (ativação por voz)
+
+No app do Windows ele liga sozinho (desligue ou religue no ícone perto do relógio). No navegador, use o botão **Hey Jarvis** uma vez; com o microfone permitido, passa a ligar sozinho. O som é analisado no próprio aparelho; só depois do chamado a fala vai para a transcrição. Após 8 s sem fala, ele volta a esperar.
+
+- No app do Windows: volume, janelas, abas, rolagem, copiar/colar e "digite …" são executados na hora; qualquer outro pedido (documento, pesquisa, mexer em algo) vai para o Copiloto na hora. Fechar a janela deixa o Jarvis ouvindo na bandeja.
+- A voz **nunca aprova** uma confirmação; só nega ("não") ou interrompe ("para"). Aprovar é por clique.
+- Modelos do openWakeWord: licença **não comercial** (ver `wake/LICENSE.md`).
