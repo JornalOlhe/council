@@ -42,10 +42,12 @@ await t("resposta fora do formato: tenta o próximo provedor", async () => {
   const r = await run(copilot, { stage: "plan", text: "x" });
   assert.equal(r.code, 502);
 });
-await t("ver a tela usa o Gemini", async () => {
+await t("ver a tela usa o modelo gratuito com visão do Groq", async () => {
+  reply = "Na tela há um erro 404.";
   const r = await run(copilot, { stage: "see", question: "qual o erro?", image: "data:image/jpeg;base64,AAAA" });
   assert.equal(r.code, 200);
   assert.match(r.json.answer, /404/);
+  assert.equal(r.json.model, "qwen/qwen3.8-27b");
 });
 await t("transcrição pelo Whisper do Groq", async () => {
   const audio = "data:audio/webm;codecs=opus;base64," + Buffer.alloc(2000, 1).toString("base64");
@@ -65,15 +67,15 @@ await t("descarta silêncio e frases fantasma do Whisper", async () => {
   assert.equal(cleanTranscript("Obrigado por assistir!"), "");
   assert.equal(cleanTranscript("  abra o youtube  "), "abra o youtube");
 });
-await t("controle do PC: Gemini decide a próxima ação a partir do print", async () => {
-  const saved = globalThis.fetch;
+await t("controle do PC: só com Gemini, ele decide a próxima ação a partir do print", async () => {
+  const saved = globalThis.fetch; delete process.env.GROQ_API_KEY;
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
     assert.ok(body.contents[0].parts.some((p) => p.inlineData));
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"observation":"Área de trabalho","elements":[{"label":"Botão Iniciar","point":[985,20]}],"say":"Vou abrir o menu Iniciar.","action":{"type":"click","point":[985,20]},"confirm":""}' }] } }] }), { status: 200 });
   };
   const r = await run(copilot, { stage: "act", goal: "abrir o bloco de notas", image: "data:image/jpeg;base64,AAAA", steps: [] });
-  globalThis.fetch = saved;
+  globalThis.fetch = saved; process.env.GROQ_API_KEY = "q";
   assert.equal(r.code, 200);
   assert.deepEqual(r.json.action, { type: "click", point: [985, 20] });
   assert.equal(r.json.elements[0].label, "Botão Iniciar");
@@ -95,14 +97,14 @@ await t("plano pode pedir controle do PC", async () => {
   const r = await run(copilot, { stage: "plan", text: "abre o bloco de notas e escreve minha lista", pc: true });
   assert.equal(r.json.actions[0].type, "pc");
 });
-await t("cota do Gemini esgotada (429): troca de modelo e continua", async () => {
+await t("cota esgotada (429): troca de modelo gratuito e continua", async () => {
   const saved = globalThis.fetch, tried = [];
   process.env.OPENROUTER_API_KEY = "o";
   globalThis.fetch = async (url, init) => {
     const u = String(url);
     const body = JSON.parse(init.body);
     tried.push(u.includes("googleapis") ? u.split("models/")[1].split(":")[0] : body.model);
-    if (u.includes("googleapis")) return new Response('{"error":{"code":429,"message":"You exceeded your current quota","details":[{"retryDelay":"40s"}]}}', { status: 429 });
+    if (!u.includes("openrouter")) return new Response('{"error":{"code":429,"message":"You exceeded your current quota","details":[{"retryDelay":"40s"}]}}', { status: 429 });
     assert.ok(Array.isArray(body.messages[1].content) && body.messages[1].content.some((c) => c.type === "image_url"));
     return new Response(JSON.stringify({ choices: [{ message: { content: '{"plan":"1) abrir","elements":[],"say":"Abrindo.","action":{"type":"key","key":"win"}}' } }] }), { status: 200 });
   };
@@ -110,7 +112,7 @@ await t("cota do Gemini esgotada (429): troca de modelo e continua", async () =>
   globalThis.fetch = saved; delete process.env.OPENROUTER_API_KEY;
   assert.equal(r.code, 200);
   assert.equal(r.json.provider, "OpenRouter");
-  assert.ok(tried.filter((m) => /gemini|gemma/.test(m)).length >= 3, "tentou vários Gemini antes");
+  assert.deepEqual(tried, ["qwen/qwen3.8-27b", "google/gemma-4-31b-it:free"]);
   assert.equal(r.json.plan, "1) abrir");
 });
 await t("navegador do Copiloto: escolhe elemento da lista e traz a resposta", async () => {
