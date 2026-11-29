@@ -2,6 +2,7 @@
 // (sem mexer no mouse/teclado do usuário), como o Claude in Chrome.
 "use strict";
 const { WebContentsView } = require("electron");
+const risk = require("./risk.js");
 
 const KEYS = {
   enter: "Enter", tab: "Tab", escape: "Escape", esc: "Escape", backspace: "Backspace", delete: "Delete", space: "Space",
@@ -224,7 +225,19 @@ class CopilotBrowser {
     wc.sendInputEvent({ type: "keyUp", keyCode: code });
   }
 
+  // confirmação nativa para botões e envios sensíveis; sem como perguntar, não faz
   async act(a) {
+    this.ensure();
+    const probe = risk.pageProbe(a || {});
+    if (probe) {
+      const label = await this.js(probe, 3000).catch(() => "não consegui conferir o botão");
+      if (label && !(this.onRisk && (await this.onRisk(String(label))))) throw new Error("você não autorizou a ação sensível: " + label);
+    }
+    const r = await this.perform(a);
+    return { ...r, url: this.win.webContents.getURL() };
+  }
+
+  async perform(a) {
     const w = this.ensure();
     const wc = w.webContents;
     const t = a && a.type;

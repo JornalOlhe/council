@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const clean = (e) => { throw new Error(String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")); };
 contextBridge.exposeInMainWorld("iaDesktop", {
   app: "jarvis-desktop",
+  nativeConsent: true, // a permissão de controle é pedida numa janela do Windows
   info: () => ipcRenderer.invoke("pc:info").catch(clean),
   screenshot: () => ipcRenderer.invoke("pc:shot").catch(clean),
   act: (a) => ipcRenderer.invoke("pc:act", a).catch(clean),
