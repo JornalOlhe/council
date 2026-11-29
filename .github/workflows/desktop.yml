@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths: ["desktop/**", "extension/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", "extension/**", ".github/workflows/desktop.yml"]
   workflow_dispatch: {}
 
 permissions:
@@ -33,6 +35,10 @@ jobs:
           $p = Start-Process powershell.exe -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File","input.ps1" -RedirectStandardInput in.txt -RedirectStandardOutput out.txt -NoNewWindow -PassThru -Wait
           Get-Content out.txt
           if (-not (Select-String -Path out.txt -Pattern "^READY")) { throw "input.ps1 não iniciou" }
+      - name: Testar leitura dos elementos e clique numa janela real
+        working-directory: desktop
+        shell: pwsh
+        run: node test-ui-windows.js
       - name: Gerar instalador
         working-directory: desktop
         run: npx electron-builder --win --publish never
@@ -40,6 +46,7 @@ jobs:
         shell: pwsh
         run: Copy-Item desktop/dist/Jarvis-Setup.exe desktop/dist/IA-Council-Setup.exe
       - name: Publicar para download
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: desktop-latest
